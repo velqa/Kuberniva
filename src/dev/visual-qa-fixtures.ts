@@ -241,7 +241,7 @@ export const visualQaPodManifest = {
   kind: 'Pod',
   metadata: { name: 'api-7d8496f6d9-2wkd8', namespace: 'platform', labels: { app: 'api' } },
   spec: {
-    containers: [{ name: 'api', image: 'example.invalid/platform/api:3.8.2' }],
+    containers: [{ name: 'api', image: 'example.invalid/platform/api:3.8.2', ports: [{ name: 'http', containerPort: 8080, protocol: 'TCP' }, { name: 'metrics', containerPort: 9090, protocol: 'TCP' }] }],
   },
   status: {
     phase: 'Pending',

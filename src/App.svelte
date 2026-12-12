@@ -10,6 +10,7 @@
   import { redactSecret, summarizeObject } from './lib/object-summary';
   import { columnTracks, columnsRightOf, measureColumns, trackMinimum } from './lib/column-tracks';
   import { groupLogLines, highlightMatches, prettyJson } from './lib/log-format';
+  import CodeEditor from './lib/CodeEditor.svelte';
   import { clusterSet as ocmClusterSet, managedCluster, manifestWork as ocmManifestWork, ocmTone, placement as ocmPlacement, policy as ocmPolicy, type OcmCluster } from './lib/ocm';
   import { columnFromDrag, dragResize, leftColumnWidths, percentOfContainer, widthFromDrag } from './lib/drag-resize';
   import { admissionPolicyView, isAdmissionPolicyKind, tokenizeCel, type CelEntry } from './lib/admission-policy';
@@ -19,7 +20,7 @@
   import { matchesSearch, searchTokens } from './lib/object-search';
   import { parseReleaseNotes, type Inline } from './lib/release-notes';
   import { readDeadlineMs, resumeAction, usesInteractiveAuth, withRequestDeadline } from './lib/request-recovery';
-  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Menu, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2 } from '@lucide/svelte';
+  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Menu, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2, Maximize2, Minimize2 } from '@lucide/svelte';
 
   type View = 'Clusters' | 'Favorites' | 'Overview' | 'Topology' | 'Events' | 'Argo CD' | 'Helm' | 'OCM' | 'Resources' | 'Workloads' | 'Explore' | 'Logs' | 'Settings';
   type ThemeMode = 'light' | 'dark';
@@ -197,6 +198,30 @@
   let cliRunId: string | null = null;
   let cliRunStartedAt = 0;
   let cliExpanded = false;
+  // The terminal docks under the page; its height is dragged from the top edge and remembered.
+  const cliHeightKey = 'kuberniva.cli-height.v1';
+  let cliHeight = (() => { try { return Number(window.localStorage.getItem(cliHeightKey)) || 300; } catch { return 300; } })();
+
+  function resizeCli(event: PointerEvent) {
+    const drawer = (event.currentTarget as HTMLElement).closest('.cli-drawer') as HTMLElement | null;
+    const shell = drawer?.parentElement;
+    if (!drawer || !shell || event.button !== 0) return;
+    event.preventDefault();
+    cliExpanded = false;
+    const scale = drawer.getBoundingClientRect().height / drawer.offsetHeight || 1;
+    const start = { y: event.clientY, height: drawer.offsetHeight };
+    const max = shell.clientHeight - 78 - 32 - 90;
+    const move = (next: PointerEvent) => { cliHeight = Math.round(Math.max(150, Math.min(max, start.height - (next.clientY - start.y) / scale))); };
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+      document.body.classList.remove('is-resizing');
+      try { window.localStorage.setItem(cliHeightKey, String(cliHeight)); } catch { /* Optional layout preference. */ }
+    };
+    document.body.classList.add('is-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+  }
   let cliHistory: string[] = [];
   let cliHistoryIndex = -1;
   let cliHistoryDraft = '';
@@ -377,6 +402,9 @@
   const railStorageKey = 'kuberniva.favorites-rail.v1';
   let railSide: RailSide = loadRailSide();
   let railFlipping = false;
+  // On macOS the window's title bar is merged into the app: the window buttons float over the
+  // top-left corner and the top bar is the draggable window header.
+  const nativeTitlebar = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && /Mac/i.test(navigator.platform || navigator.userAgent);
 
   function loadRailSide(): RailSide {
     try {
@@ -553,6 +581,38 @@
   $: yamlPermissionSet = resourcePermissionSet(yamlResource, yamlObject, accessDecisions);
   $: selectedResourceCanOpen = selectedResource?.kind === 'Pod' ? selectedResourcePermissionSet.canViewLogs : selectedResourcePermissionSet.canGet;
   // ConfigMaps and Secrets are edited in a focused dialog so the object table keeps its width.
+  // The ConfigMap/Secret dialog can be dragged to any size (remembered) or maximized.
+  const configModalSizeKey = 'kuberniva.config-dialog-size.v1';
+  let configModalMax = false;
+  let configModalSize: { width: number; height: number } | null = (() => {
+    try { return JSON.parse(window.localStorage.getItem(configModalSizeKey) || 'null'); } catch { return null; }
+  })();
+
+  function resizeConfigModal(event: PointerEvent) {
+    const dialog = (event.currentTarget as HTMLElement).closest('.resource-inspector-modal') as HTMLElement | null;
+    if (!dialog) return;
+    event.preventDefault();
+    configModalMax = false;
+    const start = { x: event.clientX, y: event.clientY, width: dialog.offsetWidth, height: dialog.offsetHeight };
+    const scale = dialog.getBoundingClientRect().width / dialog.offsetWidth || 1;
+    const move = (next: PointerEvent) => {
+      // The dialog stays centered, so it grows by twice the pointer travel.
+      configModalSize = {
+        width: Math.round(Math.max(560, Math.min(window.innerWidth / scale - 40, start.width + (2 * (next.clientX - start.x)) / scale))),
+        height: Math.round(Math.max(420, Math.min(window.innerHeight / scale - 40, start.height + (2 * (next.clientY - start.y)) / scale))),
+      };
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+      document.body.classList.remove('is-resizing');
+      try { window.localStorage.setItem(configModalSizeKey, JSON.stringify(configModalSize)); } catch { /* Optional layout preference. */ }
+    };
+    document.body.classList.add('is-resizing');
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+  }
+
   $: configModalOpen = activeView === 'Resources' && Boolean(editorResource && (editorResource.kind === 'ConfigMap' || editorResource.kind === 'Secret') && (editorObject || loadingEditor));
   $: configEditorDirty = Boolean(configModalOpen && editorManifest && !loadingEditor && editorEntriesSignature(editorEntries) !== editorDataSignature(editorManifest));
   $: if (activeClusterId !== cliSessionClusterId) swapCliSession(activeClusterId);
@@ -3300,6 +3360,9 @@
     cancelFavoriteRename();
   }
 
+  $: activeClusterRecord = clusters.find((cluster) => cluster.id === activeClusterId) || null;
+  $: activeIsFavorite = Boolean(activeClusterRecord && favoriteClusterIds.includes(activeClusterRecord.id));
+
   function toggleFavoriteCluster(cluster: Cluster) {
     if (isFavoriteCluster(cluster.id)) {
       favoriteClusterIds = favoriteClusterIds.filter((id) => id !== cluster.id);
@@ -5208,6 +5271,121 @@
     return resource.kind === 'Pod' ? spec : asRecord(asRecord(spec.template).spec);
   }
 
+  // ── Port forwarding, from a Pod's container ports or a Service's ports ──────────────────
+  type PortForward = { id: string; clusterId?: string; context?: string; localAddress: string; localPort: number; remotePort: number; namespace: string; pod: string };
+  type ForwardablePort = { key: string; label: string; detail: string; port: number; target?: number | string; protocol: string };
+  let portForwards: PortForward[] = [];
+  let portForwardBusy = '';
+  let portForwardError: Record<string, string> = {};
+  let portForwardLocal: Record<string, string> = {};
+  // A Pod port typed by hand, for containers that do not declare their ports.
+  let portForwardCustom = '';
+  $: editorObject, (portForwardCustom = '');
+  // Service rows remember which forward they started (forwards themselves point at a Pod).
+  let serviceForwardIds: Record<string, string> = {};
+  // Re-read live forwards whenever a Pod or Service is opened, so the rows show what is running.
+  $: if (editorObject && (editorResource?.kind === 'Pod' || editorResource?.kind === 'Service')) void refreshPortForwards();
+
+  function forwardablePorts(kind: string, manifest: Record<string, unknown> | null): ForwardablePort[] {
+    const spec = (manifest?.spec || {}) as Record<string, unknown>;
+    if (kind === 'Service') {
+      return ((spec.ports as Record<string, unknown>[] | undefined) || []).filter((port) => Number(port.port) > 0 && String(port.protocol || 'TCP') === 'TCP').map((port) => ({
+        key: `svc:${port.port}`,
+        label: String(port.name || `port ${port.port}`),
+        detail: `${port.port} → ${port.targetPort ?? port.port}`,
+        port: Number(port.port),
+        target: (port.targetPort ?? port.port) as number | string,
+        protocol: String(port.protocol || 'TCP'),
+      }));
+    }
+    const containers = (spec.containers as Record<string, unknown>[] | undefined) || [];
+    return containers.flatMap((container) => ((container.ports as Record<string, unknown>[] | undefined) || []).filter((port) => Number(port.containerPort) > 0 && String(port.protocol || 'TCP') === 'TCP').map((port) => ({
+      key: `pod:${container.name}:${port.containerPort}`,
+      label: String(port.name || container.name),
+      detail: `${container.name} · ${port.containerPort}`,
+      port: Number(port.containerPort),
+      protocol: String(port.protocol || 'TCP'),
+    })));
+  }
+
+  function forwardRowKey(port: ForwardablePort) {
+    return `${activeClusterId}|${editorObject?.namespace || ''}|${editorResource?.kind}/${editorObject?.name}|${port.key}`;
+  }
+
+  /** The live forward for a row: by Pod and port for Pods, by the id it started for Services. */
+  function activeForward(port: ForwardablePort, forwards: PortForward[], serviceIds: Record<string, string>) {
+    if (editorResource?.kind === 'Service') return forwards.find((forward) => forward.id === serviceIds[forwardRowKey(port)]);
+    return forwards.find((forward) => forward.pod === editorObject?.name && forward.namespace === (editorObject?.namespace || '') && forward.remotePort === port.port && (!forward.clusterId || forward.clusterId === activeClusterId));
+  }
+
+  async function refreshPortForwards() {
+    if (!('__TAURI_INTERNALS__' in window)) return;
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      portForwards = await invoke<PortForward[]>('list_port_forwards');
+    } catch {
+      // Forwards are best-effort; the next action refreshes them again.
+    }
+  }
+
+  async function startPortForward(port: ForwardablePort) {
+    if (!editorResource || !editorObject || portForwardBusy) return;
+    const rowKey = forwardRowKey(port);
+    const podNamespace = editorObject.namespace || (namespace === 'all namespaces' ? '' : namespace);
+    const localText = (portForwardLocal[rowKey] || '').trim();
+    const localPort = localText ? Number(localText) : port.port;
+    if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+      portForwardError = { ...portForwardError, [rowKey]: 'Choose a local port between 1 and 65535' };
+      return;
+    }
+    portForwardBusy = rowKey;
+    portForwardError = { ...portForwardError, [rowKey]: '' };
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      let pod = editorObject.name;
+      let remotePort = port.port;
+      if (editorResource.kind === 'Service') {
+        // Forward to a running Pod behind the Service, on the Service's target port.
+        const pods = await invoke<ResourceObject[]>('list_workload_pods', { request: { kubeconfigPath: activeKubeconfigPath || kubeconfigPath || null, context: activeCluster, group: '', version: 'v1', kind: 'Service', plural: 'services', namespace: podNamespace, name: editorObject.name } });
+        const target = pods.find((candidate) => /running/i.test(candidate.status || '')) || pods[0];
+        if (!target) throw new Error('No Pods are behind this Service right now');
+        pod = target.name;
+        if (typeof port.target === 'number' || /^\d+$/.test(String(port.target))) {
+          remotePort = Number(port.target);
+        } else {
+          const detail = await invokeRead<ResourceDetail>('get_resource_detail', { request: { kubeconfigPath: activeKubeconfigPath || kubeconfigPath || null, context: activeCluster, group: '', version: 'v1', kind: 'Pod', plural: 'pods', namespaced: true, namespace: podNamespace, name: pod } });
+          const named = forwardablePorts('Pod', detail.manifest).find((candidate) => candidate.label === port.target);
+          if (!named) throw new Error(`Pod ${pod} has no container port named ${port.target}`);
+          remotePort = named.port;
+        }
+      }
+      const forward = await invoke<PortForward>('start_port_forward', { request: { kubeconfigPath: activeKubeconfigPath || kubeconfigPath || null, clusterId: activeClusterId, context: activeCluster, namespace: podNamespace, pod, remotePort, localPort } });
+      if (editorResource?.kind === 'Service') serviceForwardIds = { ...serviceForwardIds, [rowKey]: forward.id };
+      await refreshPortForwards();
+      notify(`Forwarding localhost:${forward.localPort} → ${pod}:${remotePort}`);
+    } catch (error) {
+      const message = String(error).replace(/^Error:\s*/, '');
+      portForwardError = { ...portForwardError, [rowKey]: /address already in use|in use/i.test(message) ? `Local port ${localPort} is in use. Pick another local port.` : message };
+    } finally {
+      portForwardBusy = '';
+    }
+  }
+
+  async function stopPortForward(id: string) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('stop_port_forward', { request: { id } });
+    } catch (error) {
+      notify(`Could not stop the port forward: ${String(error)}`);
+    }
+    await refreshPortForwards();
+  }
+
+  function openForward(forward: PortForward) {
+    const url = `http://localhost:${forward.localPort}`;
+    void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(url)).catch(() => notify(`Open ${url} in your browser`));
+  }
+
   function workloadImages(manifest: Record<string, unknown> | null) {
     const podSpec = workloadPodSpec(manifest);
     return [...asArray(podSpec.initContainers), ...asArray(podSpec.containers)]
@@ -5925,6 +6103,9 @@
     return parts.length ? parts : [{ text: value, match: false }];
   }
 
+  // Like Lens, the YAML is editable as soon as it opens; the first change starts an edit.
+  $: if (yamlResource && yamlMode === 'view' && !loadingYaml && yamlText !== yamlOriginal) yamlMode = 'edit';
+
   async function openYamlEditor(resource: ResourceDescriptor, object: ResourceObject) {
     const resourceNamespace = objectNamespace(object);
     if (resource.namespaced && !resourceNamespace) {
@@ -6462,6 +6643,7 @@
     argoListPercent = loadPaneSize(layoutStorageKeys.argoList, 60, 30, 75);
     columnWidths = loadColumnWidths();
     void restoreWorkspace();
+    void refreshPortForwards();
     void setupWindowFocusListener();
     resourceWatchListenerReady = setupResourceWatchListener();
     void setupLiveFeedListener();
@@ -6476,6 +6658,11 @@
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         openCommandSearch();
+        return;
+      }
+      if (event.ctrlKey && !event.metaKey && event.key === 'Tab') {
+        event.preventDefault();
+        cycleClusterTab(event.shiftKey ? -1 : 1);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
@@ -6711,6 +6898,60 @@
     } finally {
       if (activeClusterId === cluster.id && connectionGeneration === connectionRequestGeneration) loadingCatalog = false;
     }
+  }
+
+  // ── Cluster tabs: every opened cluster gets a tab that remembers its page ───────────────
+  type ClusterTab = { clusterId: string; view: View };
+  const clusterTabsKey = 'kuberniva.cluster-tabs.v1';
+  const TAB_VIEWS = new Set<View>(['Overview', 'Topology', 'Events', 'Argo CD', 'Helm', 'OCM', 'Workloads', 'Resources']);
+  let clusterTabs: ClusterTab[] = (() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(clusterTabsKey) || '[]');
+      return Array.isArray(saved) ? saved.filter((tab) => tab && typeof tab.clusterId === 'string') : [];
+    } catch { return []; }
+  })();
+  let switchingTab = false;
+
+  function saveClusterTabs() {
+    try { window.localStorage.setItem(clusterTabsKey, JSON.stringify(clusterTabs)); } catch { /* Optional layout preference. */ }
+  }
+
+  // The cluster on screen always has a tab, and its tab follows the page you are on.
+  $: if (activeClusterId && clusters.some((cluster) => cluster.id === activeClusterId) && !clusterTabs.some((tab) => tab.clusterId === activeClusterId)) {
+    clusterTabs = [...clusterTabs, { clusterId: activeClusterId, view: TAB_VIEWS.has(activeView) ? activeView : 'Overview' }];
+    saveClusterTabs();
+  }
+  $: if (!switchingTab && activeClusterId && TAB_VIEWS.has(activeView) && clusterTabs.some((tab) => tab.clusterId === activeClusterId && tab.view !== activeView)) {
+    clusterTabs = clusterTabs.map((tab) => (tab.clusterId === activeClusterId ? { ...tab, view: activeView } : tab));
+    saveClusterTabs();
+  }
+  // Tabs for clusters that were removed from the workspace disappear.
+  $: visibleClusterTabs = clusterTabs.filter((tab) => clusters.some((cluster) => cluster.id === tab.clusterId));
+
+  async function switchClusterTab(tab: ClusterTab) {
+    if (tab.clusterId === activeClusterId || switchingTab) return;
+    switchingTab = true;
+    try {
+      await selectCluster(tab.clusterId);
+      if (tab.view !== 'Overview' && activeClusterId === tab.clusterId) await navigateTo(tab.view);
+    } finally {
+      switchingTab = false;
+    }
+  }
+
+  function closeClusterTab(clusterId: string) {
+    const index = visibleClusterTabs.findIndex((tab) => tab.clusterId === clusterId);
+    const remaining = visibleClusterTabs.filter((tab) => tab.clusterId !== clusterId);
+    clusterTabs = clusterTabs.filter((tab) => tab.clusterId !== clusterId);
+    saveClusterTabs();
+    if (clusterId === activeClusterId && remaining.length) void switchClusterTab(remaining[Math.min(index, remaining.length - 1)]);
+  }
+
+  /** ⌃Tab / ⌃⇧Tab move between tabs, like a browser. */
+  function cycleClusterTab(direction: 1 | -1) {
+    if (visibleClusterTabs.length < 2) return;
+    const index = Math.max(0, visibleClusterTabs.findIndex((tab) => tab.clusterId === activeClusterId));
+    void switchClusterTab(visibleClusterTabs[(index + direction + visibleClusterTabs.length) % visibleClusterTabs.length]);
   }
 
   async function selectCluster(id: string) {
@@ -7132,6 +7373,7 @@
 </script>
 
 {#snippet objectMoreMenu()}{#if editorResource && editorObject}<div class="object-more"><button type="button" class:object-more-open={objectMenuOpen} class="object-more-trigger" aria-label="More actions" title="More actions" aria-haspopup="menu" aria-expanded={objectMenuOpen} on:click={() => (objectMenuOpen = !objectMenuOpen)}>⋯</button>{#if objectMenuOpen}<div class="object-more-menu" role="menu" aria-label={`Actions for ${editorObject.name}`} tabindex="-1" on:keydown={(event) => event.key === 'Escape' && (objectMenuOpen = false)}><button type="button" role="menuitem" on:click={() => { objectMenuOpen = false; void copyText(editorObject?.name || '', 'name'); }}><Copy size={13} />Copy name</button>{#if editorObject.namespace}<button type="button" role="menuitem" on:click={() => { objectMenuOpen = false; void copyText(`${editorObject?.namespace}/${editorObject?.name}`, 'namespace/name'); }}><Copy size={13} />Copy namespace/name</button>{/if}{#if editorPermissionSet.canDelete}<hr /><button type="button" role="menuitem" class="object-more-danger" disabled={loadingEditor || savingEditor} on:click={() => { objectMenuOpen = false; requestResourceDeletion(editorResource!, editorObject!); }}>Delete {editorResource.kind}…</button>{/if}</div>{/if}</div>{/if}{/snippet}
+{#snippet portForwardCard()}{#if editorResource && editorObject && editorManifest}{@const ports = forwardablePorts(editorResource.kind, editorManifest)}<section class="port-forward-card" aria-label="Port forwarding"><div class="port-forward-head"><div><strong>Port forwarding</strong><small>{editorResource.kind === 'Service' ? 'Forwards to a running Pod behind this Service' : 'Reach a container port from this Mac'}</small></div>{#if portForwards.length}<b>{portForwards.length} active</b>{/if}</div>{#if ports.length}<div class="port-forward-rows">{#each ports as port (port.key)}{@const rowKey = forwardRowKey(port)}{@const live = activeForward(port, portForwards, serviceForwardIds)}<div class:port-forward-live={Boolean(live)} class="port-forward-row"><div class="port-forward-port"><strong>{port.label}</strong><small>{port.detail}/{port.protocol}</small></div>{#if live}<code class="port-forward-url" title="Forwarded address">localhost:{live.localPort}</code><div class="port-forward-actions"><button type="button" class="log-tool-button" on:click={() => openForward(live)}>Open</button><button type="button" class="log-tool-button" on:click={() => copyText(`http://localhost:${live.localPort}`, 'URL')}><Copy size={12} />Copy</button><button type="button" class="port-forward-stop-button" on:click={() => stopPortForward(live.id)}>Stop</button></div>{:else}<label class="port-forward-local" title="Local port on this Mac">localhost:<input inputmode="numeric" placeholder={String(port.port)} value={portForwardLocal[rowKey] || ''} aria-label={`Local port for ${port.label}`} on:input={(event) => (portForwardLocal = { ...portForwardLocal, [rowKey]: event.currentTarget.value.replace(/[^0-9]/g, '') })} /></label><button type="button" class="port-forward-start" disabled={Boolean(portForwardBusy)} on:click={() => startPortForward(port)}>{portForwardBusy === rowKey ? 'Starting…' : 'Forward'}</button>{/if}</div>{#if portForwardError[rowKey]}<p class="port-forward-error">{portForwardError[rowKey]}</p>{/if}{/each}</div>{:else if editorResource.kind === 'Service'}<p class="port-forward-empty">This Service declares no TCP ports.</p>{/if}{#if editorResource.kind === 'Pod'}{@const customPort = Number(portForwardCustom)}{@const custom = { key: `custom:${customPort}`, label: `Port ${customPort}`, detail: 'typed by hand', port: customPort, protocol: 'TCP' }}{@const customLive = customPort > 0 && !ports.some((port) => port.port === customPort) ? activeForward(custom, portForwards, serviceForwardIds) : undefined}<div class="port-forward-row port-forward-custom"><label class="port-forward-port"><strong>{ports.length ? 'Other port' : 'Container port'}</strong><input class="port-forward-custom-input" inputmode="numeric" placeholder="e.g. 3000" value={portForwardCustom} aria-label="Container port to forward" on:input={(event) => (portForwardCustom = event.currentTarget.value.replace(/[^0-9]/g, '').slice(0, 5))} /></label>{#if customLive}<code class="port-forward-url">localhost:{customLive.localPort}</code><div class="port-forward-actions"><button type="button" class="log-tool-button" on:click={() => openForward(customLive)}>Open</button><button type="button" class="port-forward-stop-button" on:click={() => stopPortForward(customLive.id)}>Stop</button></div>{:else}<label class="port-forward-local" title="Local port on this Mac">localhost:<input inputmode="numeric" placeholder={portForwardCustom || 'same'} value={portForwardLocal[forwardRowKey(custom)] || ''} aria-label="Local port" on:input={(event) => (portForwardLocal = { ...portForwardLocal, [forwardRowKey(custom)]: event.currentTarget.value.replace(/[^0-9]/g, '') })} /></label><button type="button" class="port-forward-start" disabled={Boolean(portForwardBusy) || !(customPort >= 1 && customPort <= 65535)} on:click={() => startPortForward(custom)}>{portForwardBusy === forwardRowKey(custom) ? 'Starting…' : 'Forward'}</button>{/if}</div>{#if portForwardError[forwardRowKey(custom)]}<p class="port-forward-error">{portForwardError[forwardRowKey(custom)]}</p>{/if}{#if !ports.length}<p class="port-forward-empty">No container declares its ports, so type the port the app listens on.</p>{/if}{/if}</section>{/if}{/snippet}
 {#snippet resizableHeaderCells(columns: GridColumn[], scope: string)}{#each columns as column (column.key)}<span class="column-cell" data-column={column.key} data-min={trackMinimum(column.width)}><span class="column-label" title={column.label}>{column.label}</span><!-- svelte-ignore a11y_no_noninteractive_tabindex --><i class="column-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label={`Resize the ${column.label} column`} title="Drag to resize · double-click to reset" use:dragResize={{ value: columnWidths[scope]?.[column.key] || 0, min: 0, max: 1200, reset: 0, step: 16, onStart: freezeLeftColumns(scope), fromPointer: columnWidthFromDrag, onChange: (value) => setColumnWidth(scope, column.key, value), onCommit: commitColumnWidths(scope) }}></i></span>{/each}{/snippet}
 
 {#snippet noteInline(parts: Inline[])}{#each parts as part}{#if part.bold}<strong>{part.text}</strong>{:else if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}{/snippet}
@@ -7151,7 +7393,7 @@
   <meta name="description" content="A calm, fast Kubernetes control surface." />
 </svelte:head>
 
-<main class:sidebar-collapsed={sidebarHidden} class:theme-dark={theme === 'dark'} style:--sidebar-width={`${sidebarHidden ? 0 : sidebarWidth}px`} style:--navigator-width={`${resourceNavigatorWidth}px`} style:--resource-object-width={`${resourceObjectPaneWidth}px`}>
+<main class:native-titlebar={nativeTitlebar} class:sidebar-collapsed={sidebarHidden} class:theme-dark={theme === 'dark'} style:--rail-left={railSide === 'left' ? '62px' : '0px'} style:--rail-right={railSide === 'right' ? '62px' : '0px'} style:--sidebar-width={`${sidebarHidden ? 0 : sidebarWidth}px`} style:--navigator-width={`${resourceNavigatorWidth}px`} style:--resource-object-width={`${resourceObjectPaneWidth}px`}>
   {#if railSide !== 'off'}
     <nav class:cluster-rail-right={railSide === 'right'} class:cluster-rail-flipping={railFlipping} class="cluster-rail" aria-label="Favorite clusters">
       <div class="cluster-rail-list">
@@ -7171,10 +7413,6 @@
     </nav>
   {/if}
   <aside class:sidebar-hidden={sidebarHidden} class:sidebar-flyout-open={sidebarWorkloadMenuOpen || sidebarResourceMenuOpen} class="sidebar" style:width={`${sidebarWidth}px`} style:flex-basis={`${sidebarWidth}px`}>
-    <div class="brand">
-      <img class="brand-mark" src="/kuberniva-mark.svg" alt="" />
-      <span class="brand-wordmark"><strong>Kube</strong><span>rniva</span></span>
-    </div>
 
     <nav aria-label="Cluster navigation">
       {#each ['Overview', 'Topology', 'Events', 'Argo CD', 'Helm', 'OCM', 'Workloads', 'Resources', 'Custom Resources'] as view}
@@ -7229,8 +7467,8 @@
   <div class:sidebar-hidden={sidebarHidden} class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" on:pointerdown={startSidebarResize}></div>
 
   <section class="app-shell">
-    <header class="topbar">
-      <div class="toolbar-leading">
+    <header class="topbar" data-tauri-drag-region>
+      <div class="toolbar-leading" data-tauri-drag-region>
         <button class="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} on:click={toggleSidebar}><Menu size={17} strokeWidth={2} /></button>
         <div class="cluster-selector topbar-cluster-selector">
           <button class:cluster-picker-open={clusterPickerOpen} class="cluster-picker" aria-expanded={clusterPickerOpen} on:click={() => (clusterPickerOpen = !clusterPickerOpen)}><span class="cluster-dot"></span><span class="cluster-picker-copy"><small>Active cluster</small><span class="cluster-picker-name">{activeCluster}</span></span><span class="chevron">⌄</span></button>
@@ -7238,6 +7476,7 @@
             <div class="cluster-selector-menu" role="menu" aria-label="Select cluster"><div class="cluster-selector-heading"><span>Clusters</span><b>{clusters.length}</b></div>{#if clusters.length}<div class="cluster-selector-items">{#each clusters as cluster}<button class:chosen={cluster.id === activeClusterId} title={`${cluster.authMethod || cluster.provider} · ${cluster.status}`} on:click={() => selectCluster(cluster.id)}><span class="status-dot {cluster.tone}"></span><span><strong>{cluster.name}</strong><small>{cluster.authMethod || cluster.provider}</small></span>{#if cluster.id === activeClusterId}<i>✓</i>{/if}</button>{/each}</div>{:else}<p class="cluster-selector-empty">No kubeconfig contexts added yet.</p>{/if}<button class="cluster-selector-manage" on:click={() => { clusterPickerOpen = false; void navigateTo('Clusters') }}>Manage clusters <span>→</span></button></div>
           {/if}
         </div>
+        {#if activeClusterRecord}<button type="button" class:topbar-favorite-on={activeIsFavorite} class="topbar-favorite" aria-pressed={activeIsFavorite} aria-label={activeIsFavorite ? `Remove ${activeClusterRecord.name} from favorites` : `Add ${activeClusterRecord.name} to favorites`} title={activeIsFavorite ? 'Remove from favorites' : 'Add to favorites'} on:click={() => activeClusterRecord && toggleFavoriteCluster(activeClusterRecord)}><Star size={16} strokeWidth={2} fill={activeIsFavorite ? 'currentColor' : 'none'} /></button>{/if}
         {#if showClusterWorkspaceControls}
           <div class="namespace-picker global-namespace-picker">
             <button class="global-namespace-trigger" disabled={namespaceControlBusy} aria-label={`Namespace: ${namespace === 'all namespaces' ? 'All namespaces' : namespace}`} aria-expanded={namespaceOpen} on:click={() => (namespaceOpen = !namespaceOpen)}><span class="namespace-dot"></span><span class="global-namespace-copy"><small>Namespace</small><strong>{namespace === 'all namespaces' ? 'All namespaces' : namespace}</strong></span><span class="chevron">⌄</span></button>
@@ -7247,7 +7486,7 @@
           </div>
         {/if}
       </div>
-      <div class="top-actions">
+      <div class="top-actions" data-tauri-drag-region>
         {#if (updateState === 'available' || updateState === 'ready' || updateState === 'downloading') && pendingUpdate}<button type="button" class="update-pill" title="A new version is ready" on:click={() => (updateDialogOpen = true)}><CircleArrowUp size={14} /><span>{updateState === 'ready' ? 'Restart to update' : updateState === 'downloading' ? 'Downloading…' : `Update to ${pendingUpdate.version}`}</span></button>{/if}
         {#if connectionState !== 'idle'}
           {#if connectionState === 'attention'}<button type="button" class="connection-pill connection-pill-attention" title={connectionText} on:click={refreshCurrentView}><WifiOff size={13} /><span>Reconnect</span></button>
@@ -7261,6 +7500,20 @@
         {/if}
       </div>
     </header>
+    {#if visibleClusterTabs.length}
+      <div class="cluster-tabs" role="tablist" aria-label="Open clusters" data-tauri-drag-region>
+        {#each visibleClusterTabs as tab (tab.clusterId)}
+          {@const cluster = clusters.find((candidate) => candidate.id === tab.clusterId)}
+          {#if cluster}
+            <div class:cluster-tab-active={tab.clusterId === activeClusterId} class="cluster-tab" role="presentation">
+              <button type="button" role="tab" aria-selected={tab.clusterId === activeClusterId} title={`${cluster.name} · ${tab.view}`} on:click={() => switchClusterTab(tab)} on:auxclick={(event) => event.button === 1 && closeClusterTab(tab.clusterId)}><i class="status-dot {cluster.tone}"></i><span>{favoriteLabel(cluster)}</span><small>{tab.view}</small></button>
+              <button type="button" class="cluster-tab-close" aria-label={`Close ${cluster.name}`} title="Close tab" on:click={() => closeClusterTab(tab.clusterId)}>×</button>
+            </div>
+          {/if}
+        {/each}
+        <button type="button" class="cluster-tab-new" aria-label="Open another cluster" title="Open another cluster" on:click|stopPropagation={() => (clusterPickerOpen = true)}><Plus size={14} /></button>
+      </div>
+    {/if}
 
 
     <div class:settings-content={activeView === 'Settings'} class:resource-workspace-content={activeView === 'Resources'} class:workload-workspace-content={activeView === 'Workloads'} class="content">
@@ -8045,9 +8298,10 @@
               </aside>
               <div class="resource-pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize resource object list" on:pointerdown={startResourceObjectPaneResize}></div>
               {#if configModalOpen}<div class="config-modal-backdrop" role="presentation" on:click={requestCloseConfigEditor}></div>{/if}
-              <aside class:resource-inspector-modal={configModalOpen} class="resource-inspector" aria-label="Resource details" role={configModalOpen ? 'dialog' : undefined} aria-modal={configModalOpen ? 'true' : undefined}>
+              <aside class:resource-inspector-modal={configModalOpen} class:config-modal-max={configModalOpen && configModalMax} class="resource-inspector" aria-label="Resource details" role={configModalOpen ? 'dialog' : undefined} aria-modal={configModalOpen ? 'true' : undefined} style:width={configModalOpen && configModalSize && !configModalMax ? `${configModalSize.width}px` : undefined} style:height={configModalOpen && configModalSize && !configModalMax ? `${configModalSize.height}px` : undefined}>
+                {#if configModalOpen}<!-- svelte-ignore a11y_no_static_element_interactions --><div class="config-modal-grip" title="Drag to resize" on:pointerdown={resizeConfigModal}></div>{/if}
                 <div class="resource-inspector-surface">
-                {#if configModalOpen && editorResource && editorObject}<header class="config-modal-heading"><div><p class="eyebrow">{editorResource.kind}</p><h2 title={editorObject.name}>{editorObject.name}</h2><small>{editorObject.namespace || 'cluster scoped'} · {activeCluster}{#if configEditorDirty} · <b>unsaved changes</b>{/if}</small></div><div class="config-modal-actions">{@render objectMoreMenu()}<button class="config-modal-close" type="button" aria-label={`Close ${editorObject.name}`} title="Close · Esc" disabled={savingEditor} on:click={requestCloseConfigEditor}>×</button></div></header>{/if}
+                {#if configModalOpen && editorResource && editorObject}<header class="config-modal-heading"><div><p class="eyebrow">{editorResource.kind}</p><h2 title={editorObject.name}>{editorObject.name}</h2><small>{editorObject.namespace || 'cluster scoped'} · {activeCluster}{#if configEditorDirty} · <b>unsaved changes</b>{/if}</small></div><div class="config-modal-actions"><button type="button" class="config-modal-size" aria-label={configModalMax ? 'Restore size' : 'Maximize'} title={configModalMax ? 'Restore size' : 'Maximize'} on:click={() => (configModalMax = !configModalMax)}>{#if configModalMax}<Minimize2 size={14} />{:else}<Maximize2 size={14} />{/if}</button>{@render objectMoreMenu()}<button class="config-modal-close" type="button" aria-label={`Close ${editorObject.name}`} title="Close · Esc" disabled={savingEditor} on:click={requestCloseConfigEditor}>×</button></div></header>{/if}
                 {#if !(editorResource && (editorResource.kind === 'Secret' || editorResource.kind === 'ConfigMap'))}<div class="resource-details-heading resource-pane-heading"><span>02</span><div><strong>Details</strong></div></div>{/if}
                 {#if editorResource && editorObject}
                   {#if editorResource.kind !== 'Secret' && editorResource.kind !== 'ConfigMap'}<div class="drawer-heading inspector-heading"><div><span class:custom={editorResource.custom}>⌁</span><div><h2>{editorObject.name}</h2><p>{editorResource.kind} · {editorObject.namespace || 'cluster scoped'}</p></div></div><div class="inspector-heading-actions">{#if editorPermissionSet.canGet}<button class="secondary" disabled={loadingEditor} on:click={() => openYamlEditor(editorResource!, editorObject!)}>YAML</button>{/if}{@render objectMoreMenu()}<button aria-label="Back to resource objects" on:click={() => closeEditor()}>×</button></div></div>{/if}
@@ -8063,7 +8317,33 @@
                         {#if editorEntries.length === 0}
                           <div class="configuration-values-empty">No values yet.{#if editorPermissionSet.canUpdate}<button type="button" on:click={addEditorEntry}>Add the first key</button>{/if}</div>
                         {:else}
-                          <div class:configuration-preview-dense={editorEntries.length > 8} class="configuration-preview-list">{#each filteredEditorEntries as { entry, index }}{@const format = editorEntryFormat(entry, revealSecret)}<article class:configuration-preview-open={expandedEditorEntryIndex === index} class="configuration-preview-card"><button class="configuration-preview-toggle" type="button" aria-expanded={expandedEditorEntryIndex === index} on:click={() => toggleEditorEntry(index)}><span class={`configuration-preview-type configuration-preview-type-${format.tone}`}>{format.short}</span><span><strong>{entry.key || `Entry ${index + 1}`}</strong><small>{format.label}</small></span><code>{editorEntryPreview(entry, revealSecret)}</code><b>{expandedEditorEntryIndex === index ? '⌃' : '⌄'}</b></button>{#if expandedEditorEntryIndex === index}{#if editorPermissionSet.canUpdate}<div class="configuration-preview-editor"><label><span>Key</span><input value={entry.key} on:input={(event) => updateEditorEntryKey(index, event.currentTarget.value)} spellcheck="false" /></label><label><span>Value{#if editorResource?.kind === 'Secret' && !revealSecret}<button type="button" class="secret-reveal-to-edit" on:click|preventDefault={() => (revealSecret = true)}>Reveal to edit</button>{/if}</span><textarea use:autoSizeTextarea={editorEntryDisplayValue(entry, revealSecret)} value={editorEntryDisplayValue(entry, revealSecret)} readonly={editorResource?.kind === 'Secret' && !revealSecret} title={editorResource?.kind === 'Secret' && !revealSecret ? 'Base64 shown. Reveal decoded values to edit as plain text.' : undefined} on:input={(event) => updateEditorEntryValue(index, event.currentTarget.value)} spellcheck="false"></textarea></label><button class="configuration-preview-remove" type="button" on:click={() => removeEditorEntry(index)}>Remove key</button></div>{:else}<div class="configuration-preview-readonly"><pre>{editorEntryDisplayValue(entry, revealSecret)}</pre></div>{/if}{/if}</article>{:else}<div class="configuration-filter-empty"><Search size={16} /><span>No keys match “{editorEntrySearch}”</span></div>{/each}</div>
+                          {@const selectedEntry = filteredEditorEntries.find((item) => item.index === expandedEditorEntryIndex) || filteredEditorEntries[0]}
+                          <div class="config-split">
+                            <nav class="config-keys" aria-label="Keys">
+                              {#if editorEntries.length > 4}<label class="config-keys-search"><Search size={13} /><input bind:value={editorEntrySearch} placeholder="Filter keys" aria-label="Filter configuration keys" spellcheck="false" /></label>{/if}
+                              {#each filteredEditorEntries as { entry, index } (index)}{@const format = editorEntryFormat(entry, revealSecret)}
+                                <button type="button" class:config-key-active={selectedEntry?.index === index} on:click={() => (expandedEditorEntryIndex = index)}><span class={`configuration-preview-type configuration-preview-type-${format.tone}`}>{format.short}</span><span class="config-key-text"><strong>{entry.key || `Entry ${index + 1}`}</strong><small>{format.label} · {editorEntryDisplayValue(entry, revealSecret).split('\n').length} {editorEntryDisplayValue(entry, revealSecret).split('\n').length === 1 ? 'line' : 'lines'}</small></span></button>
+                              {:else}<div class="configuration-filter-empty"><Search size={16} /><span>No keys match “{editorEntrySearch}”</span></div>{/each}
+                            </nav>
+                            {#if selectedEntry}
+                              {@const entry = selectedEntry.entry}
+                              {@const index = selectedEntry.index}
+                              {@const locked = !editorPermissionSet.canUpdate || (editorResource.kind === 'Secret' && !revealSecret)}
+                              <section class="config-value" aria-label={`Value of ${entry.key}`}>
+                                <div class="config-value-head">
+                                  {#if editorPermissionSet.canUpdate}<input class="config-key-input" value={entry.key} aria-label="Key name" spellcheck="false" on:input={(event) => updateEditorEntryKey(index, event.currentTarget.value)} />{:else}<strong class="config-key-input">{entry.key}</strong>{/if}
+                                  <div class="config-value-actions">
+                                    {#if editorResource.kind === 'Secret' && !revealSecret}<button type="button" class="secret-reveal-to-edit" on:click={() => (revealSecret = true)}>Reveal to edit</button>{/if}
+                                    <button type="button" class="log-tool-button" on:click={() => copyText(editorEntryDisplayValue(entry, revealSecret), entry.key)}><Copy size={13} />Copy</button>
+                                    {#if editorPermissionSet.canUpdate}<button type="button" class="config-remove-key" on:click={() => removeEditorEntry(index)}><Trash2 size={13} />Remove key</button>{/if}
+                                  </div>
+                                </div>
+                                {#key `${index}|${revealSecret}`}
+                                  <CodeEditor value={editorEntryDisplayValue(entry, revealSecret)} readonly={locked} label={`Value of ${entry.key}`} onChange={(next) => updateEditorEntryValue(index, next)} />
+                                {/key}
+                              </section>
+                            {/if}
+                          </div>
                         {/if}
                       </section>
                     {:else}
@@ -8126,6 +8406,7 @@
                                 <div class="service-external-card"><span>●</span><div><strong>No external endpoint</strong><small>This service is currently reachable only through cluster networking.</small></div></div>
                               {/if}
                             </section>
+                            {@render portForwardCard()}
                           {/if}
                           {#if editorResource.category !== 'Gateway APIs' || !/^(Gateway|.*Route)$/.test(editorResource.kind)}
                           <section class="network-inspector-card"><div><strong>Hosts &amp; addresses</strong><small>Resolved from service status, endpoint subsets, and Gateway route hosts</small></div>{#if networkAddressFacts(editorManifest).length}<div class="network-fact-list">{#each networkAddressFacts(editorManifest) as fact}<div class={`network-fact network-fact-${fact.tone}`}><span>{fact.label}</span><strong>{fact.value}</strong></div>{/each}</div>{:else}<p>No host or address is declared on this resource.</p>{/if}</section>
@@ -8270,6 +8551,7 @@
                         <div><dt>Namespace</dt><dd>{editorObject.namespace || 'cluster scoped'}</dd></div>
                       </dl>
                       {#if editorResource.kind === 'Pod'}<section class="pod-diagnostics-card"><div class="pod-diagnostics-heading"><strong>Diagnostics</strong><span>{selectedPodEvents.filter((event) => event.eventType === 'Warning').length} warnings</span></div>{#if podContainerDiagnostics(editorManifest).length}<div class="pod-container-diagnostics">{#each podContainerDiagnostics(editorManifest) as container}<article class:pod-diagnostic-warning={!container.ready || container.state !== 'Running'}><span class="pod-diagnostic-dot"></span><div><strong>{container.name}</strong><small>{container.state}{container.reason ? ` · ${container.reason}` : ''}{container.restarts ? ` · ${container.restarts} restarts` : ''}</small>{#if container.message}<p>{container.message}</p>{/if}</div></article>{/each}</div>{/if}{#if podConditionDiagnostics(editorManifest).length}<div class="pod-condition-strip">{#each podConditionDiagnostics(editorManifest) as condition}<span class:pod-condition-false={condition.status !== 'True'} title={condition.message || condition.reason}><b>{condition.type}</b>{condition.status}</span>{/each}</div>{/if}<div class="pod-event-list">{#each selectedPodEvents as event}<article class:pod-event-warning={event.eventType === 'Warning'}><span>{event.eventType === 'Warning' ? '!' : '✓'}</span><div><strong>{event.reason || event.action || event.eventType}</strong><p>{event.message || 'No event message returned.'}</p></div><time>{resourceAge(event.lastObserved)}</time></article>{:else}{#if loadingEvents}<div class="pod-events-loading"><i></i></div>{:else}<small class="pod-events-empty">No recent Pod events.</small>{/if}{/each}</div></section>{/if}
+                      {#if editorResource.kind === 'Pod'}{@render portForwardCard()}{/if}
                       <section class="workload-detail-card"><div class="workload-detail-card-heading"><div><strong>Containers</strong></div><b>{workloadImages(editorManifest).length}</b></div>{#if workloadImages(editorManifest).length}<div class="workload-image-list">{#each workloadImages(editorManifest) as container}<div><span>{container.init ? 'Init' : 'App'}</span><strong>{container.name}</strong><small title={container.image}>{container.image}</small></div>{/each}</div>{:else}<p>No container image is declared on this resource.</p>{/if}</section>
                       {#if workloadAttachments(editorManifest).configMaps.length || workloadAttachments(editorManifest).secrets.length || workloadVolumes(editorManifest).length}
                         <section class="workload-detail-card workload-config-card"><div class="workload-detail-card-heading"><div><strong>Configuration</strong><small>ConfigMaps, Secrets, and volumes this workload uses</small></div></div>
@@ -8311,7 +8593,8 @@
       {/if}
     </div>
     {#if cliOpen}
-      <section class:cli-drawer-expanded={cliExpanded} class="cli-drawer" aria-label="Cluster terminal">
+      <section class:cli-drawer-expanded={cliExpanded} class="cli-drawer" aria-label="Cluster terminal" style:--cli-height={`${cliHeight}px`}>
+        <!-- svelte-ignore a11y_no_static_element_interactions --><div class="cli-drawer-grip" title="Drag to resize · double-click to expand" on:pointerdown={resizeCli} on:dblclick={() => (cliExpanded = !cliExpanded)}></div>
         <header><div><Terminal size={15} /><strong>Terminal</strong><span>{activeCluster} · {namespace === 'all namespaces' ? 'kubeconfig default namespace' : namespace}</span>{#if runningCli}<em class="cli-running-badge">running</em>{/if}</div><div class="cli-drawer-actions"><button type="button" aria-label="Copy output" title="Copy output" disabled={!cliLines.length} on:click={copyClusterCliOutput}><Copy size={13} /></button><button type="button" aria-label="Clear output" title="Clear output · Ctrl+L" disabled={!cliLines.length} on:click={clearClusterCli}>⌫</button><button type="button" aria-label={cliExpanded ? 'Shrink terminal' : 'Expand terminal'} title={cliExpanded ? 'Shrink' : 'Expand'} on:click={() => (cliExpanded = !cliExpanded)}>{cliExpanded ? '▾' : '▴'}</button><button type="button" aria-label="Close terminal" title="Close" on:click={() => (cliOpen = false)}>×</button></div></header>
         <pre bind:this={cliViewport} class="cli-drawer-output" aria-live="polite">{#if cliLines.length}{#each cliLines as line}<span class="cli-line cli-line-{line.stream}">{line.text}{'\n'}</span>{/each}{/if}</pre>
         {#if !cliLines.length}<div class="cli-starters" aria-label="Suggested commands">{#each cliStarterCommands as starter}<button type="button" on:click={() => runClusterCli(starter)}>{starter}</button>{/each}</div>{/if}
@@ -8488,15 +8771,13 @@
   {#if yamlResource && yamlObject}
     <aside class="resource-yaml-tab" aria-label={`${yamlObject.name} YAML`}>
       <div class="yaml-surface">
-        <div class="drawer-heading yaml-heading"><div><span>{yamlMode === 'edit' ? '✎' : '⌘'}</span><div><h2>{yamlObject.name}</h2><p>{yamlResource.kind} · {yamlObject.namespace || 'cluster scoped'} · {yamlMode === 'edit' ? 'editing YAML' : 'live YAML'}</p></div></div><div class="yaml-heading-actions">{#if yamlMode === 'view' && !loadingYaml}<div class="yaml-search" role="search"><Search size={14} /><input bind:value={yamlSearch} placeholder="Search YAML" aria-label="Search YAML" spellcheck="false" />{#if yamlSearch}<span>{yamlSearchMatchCount}</span><button type="button" aria-label="Clear YAML search" on:click={() => (yamlSearch = '')}>×</button>{/if}</div>{/if}<button class="yaml-close" aria-label="Close YAML" on:click={closeYamlEditor}>×</button></div></div>
+        <div class="drawer-heading yaml-heading"><div><span>{yamlMode === 'edit' ? '✎' : '⌘'}</span><div><h2>{yamlObject.name}</h2><p>{yamlResource.kind} · {yamlObject.namespace || 'cluster scoped'} · {yamlMode === 'edit' ? 'editing YAML' : 'live YAML'}</p></div></div><div class="yaml-heading-actions">{#if !loadingYaml}<div class="yaml-search" role="search"><Search size={14} /><input bind:value={yamlSearch} placeholder="Search YAML" aria-label="Search YAML" spellcheck="false" />{#if yamlSearch}<span>{yamlSearchMatchCount}</span><button type="button" aria-label="Clear YAML search" on:click={() => (yamlSearch = '')}>×</button>{/if}</div>{/if}<button class="yaml-close" aria-label="Close YAML" on:click={closeYamlEditor}>×</button></div></div>
         {#if loadingYaml}
           <div class="drawer-state"><i></i>Loading live YAML…</div>
-        {:else if yamlMode === 'edit'}
-          <textarea class="yaml-editor" bind:value={yamlText} spellcheck="false" aria-label="Resource YAML"></textarea>
         {:else}
-          <pre class:yaml-output-searching={Boolean(normalizedYamlSearch)} class="yaml-output">{#each yamlText.split('\n') as line, lineIndex}<span class:yaml-line-hit={Boolean(normalizedYamlSearch) && line.toLowerCase().includes(normalizedYamlSearch)} class="yaml-line"><b>{lineIndex + 1}</b><code>{#each yamlSearchParts(line) as part}{#if part.match}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</code></span>{/each}</pre>
+          <CodeEditor bind:value={yamlText} readonly={!yamlPermissionSet.canUpdate || savingYaml} search={yamlSearch} label={`${yamlObject.name} YAML`} />
         {/if}
-        <div class="yaml-footer"><span>{yamlMode === 'edit' ? 'Saving replaces this resource using its current resource version.' : 'Loaded from the Kubernetes API.'}</span><div>{#if yamlMode === 'edit'}<button class="secondary" disabled={savingYaml} on:click={() => { yamlText = yamlOriginal; yamlMode = 'view' }}>Discard</button>{#if yamlPermissionSet.canUpdate}<button class="primary" disabled={savingYaml || yamlText === yamlOriginal} on:click={saveYamlEditor}>{savingYaml ? 'Saving…' : 'Save YAML'}</button>{/if}{:else if yamlPermissionSet.canUpdate}<button class="primary" on:click={() => (yamlMode = 'edit')}>Edit YAML</button>{:else}<span class="permission-readonly-badge">Read only</span>{/if}</div></div>
+        <div class="yaml-footer"><span>{yamlMode === 'edit' ? 'Saving replaces this resource using its current resource version.' : 'Loaded from the Kubernetes API.'}</span><div>{#if yamlMode === 'edit'}<button class="secondary" disabled={savingYaml} on:click={() => { yamlText = yamlOriginal; yamlMode = 'view' }}>Discard</button>{#if yamlPermissionSet.canUpdate}<button class="primary" disabled={savingYaml || yamlText === yamlOriginal} on:click={saveYamlEditor}>{savingYaml ? 'Saving…' : 'Save YAML'}</button>{/if}{:else if yamlPermissionSet.canUpdate}<span class="yaml-footer-hint">Edit the YAML directly; Save appears once you change something</span>{:else}<span class="permission-readonly-badge">Read only</span>{/if}</div></div>
       </div>
     </aside>
   {/if}

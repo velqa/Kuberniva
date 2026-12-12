@@ -8697,3 +8697,127 @@ html body main.theme-dark .argo-graph-viewport .argo-graph-reason { color: #ff8a
 .argo-log-tools select { height: 28px; padding: 0 8px; border: 1px solid var(--ui-border); border-radius: 7px; color: var(--ui-ink); background: var(--ui-surface-strong); font: inherit; font-size: 12px; }
 .argo-log-tools .log-tool-button { display: inline-flex; align-items: center; gap: 5px; }
 .argo-log-output { flex: 1 1 auto; min-height: 0; margin: 0; padding: 12px 14px; border-radius: 0; font-size: 12px; line-height: 1.65; }
+
+/* YAML panel: the code editor fills the panel between its heading and footer. */
+.yaml-surface > .code-editor { margin: 12px 14px 0; }
+.resource-yaml-tab { width: min(980px, 76vw) !important; }
+.yaml-footer-hint { color: var(--ui-muted); font-size: 12px; }
+
+/* ConfigMap/Secret editor, Lens-style: keys on the left, the selected value in a full editor. */
+main .resource-workbench-body-focused > .resource-inspector.resource-inspector-modal { width: min(1180px, calc(100vw - var(--sidebar-width, 0px) - 64px)); height: min(860px, calc(100dvh - 140px)); max-width: calc(100vw - 40px); max-height: calc(100dvh - 40px); }
+main .resource-workbench-body-focused > .resource-inspector.resource-inspector-modal.config-modal-max { top: 50% !important; left: 50% !important; width: calc(100vw - 32px) !important; height: calc(100dvh - 32px) !important; }
+.config-modal-grip { position: absolute; right: 2px; bottom: 2px; z-index: 5; width: 18px; height: 18px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--ui-border-strong) 50%, var(--ui-border-strong) 58%, transparent 58%, transparent 70%, var(--ui-border-strong) 70%, var(--ui-border-strong) 78%, transparent 78%); border-bottom-right-radius: 14px; }
+.config-modal-size { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--ui-border); border-radius: 8px; color: var(--ui-muted); background: var(--ui-surface); cursor: pointer; }
+.config-modal-size:hover { color: var(--ui-ink); border-color: var(--ui-border-strong); }
+.resource-inspector-modal .configuration-values-editor { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; overflow: hidden; }
+.config-split { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 0; min-height: 0; flex: 1 1 auto; border-top: 1px solid var(--ui-border); }
+.config-keys { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow: auto; padding: 10px; border-right: 1px solid var(--ui-border); background: var(--ui-surface-muted); }
+.config-keys-search { display: flex; align-items: center; gap: 6px; height: 32px; margin-bottom: 6px; padding: 0 9px; border: 1px solid var(--ui-border); border-radius: 8px; color: var(--ui-muted); background: var(--ui-surface); }
+.config-keys-search input { min-width: 0; flex: 1; border: 0; outline: 0; color: var(--ui-ink); background: transparent; font: inherit; font-size: 12.5px; }
+.config-keys button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border: 1px solid transparent; border-radius: 9px; color: var(--ui-ink); background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.config-keys button:hover { background: var(--ui-surface-strong); }
+.config-keys button.config-key-active { border-color: var(--ui-border-strong); background: var(--ui-surface); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.config-key-text { display: grid; min-width: 0; line-height: 1.3; }
+.config-key-text strong { overflow: hidden; font-family: "JetBrains Mono Variable", monospace; font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.config-key-text small { color: var(--ui-muted); font-size: 11px; }
+.config-value { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; padding: 12px 14px 14px; }
+.config-value-head { display: flex; align-items: center; gap: 10px; }
+.config-key-input { min-width: 0; flex: 1; height: 34px; padding: 0 10px; border: 1px solid var(--ui-border); border-radius: 8px; color: var(--ui-ink); background: var(--ui-surface); font-family: "JetBrains Mono Variable", monospace; font-size: 13px; font-weight: 600; line-height: 34px; }
+strong.config-key-input { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.config-value-actions { display: flex; align-items: center; gap: 6px; }
+.config-value-actions .log-tool-button { display: inline-flex; align-items: center; gap: 5px; }
+.config-remove-key { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid rgba(196, 71, 59, .45); border-radius: 7px; color: #c4473b; background: transparent; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.config-remove-key:hover { color: #fff; background: #c4473b; }
+html body main.theme-dark .config-remove-key { color: #ff9a8f; }
+html body main.theme-dark .config-remove-key:hover { color: #fff; }
+.config-value .code-editor { flex: 1 1 auto; min-height: 220px; }
+/* Center the dialog in the content area, accounting for the favorites rail on either side. */
+main .resource-workbench-body-focused > .resource-inspector.resource-inspector-modal {
+  left: calc(var(--rail-left, 0px) + var(--sidebar-width, 0px) + (100vw - var(--rail-left, 0px) - var(--rail-right, 0px) - var(--sidebar-width, 0px)) / 2);
+  width: min(1180px, calc(100vw - var(--rail-left, 0px) - var(--rail-right, 0px) - var(--sidebar-width, 0px) - 56px));
+  max-width: calc(100vw - var(--rail-left, 0px) - var(--rail-right, 0px) - var(--sidebar-width, 0px) - 24px);
+}
+main .config-modal-backdrop { left: calc(var(--rail-left, 0px) + var(--sidebar-width, 0px)); right: var(--rail-right, 0px); }
+main .resource-workbench-body-focused > .resource-inspector.resource-inspector-modal.config-modal-max { max-width: none !important; max-height: none !important; z-index: 60; }
+main .resource-workbench-body-focused > .resource-inspector.resource-inspector-modal.config-modal-max .config-modal-grip { display: none; }
+
+/* Terminal docked under the page: the page shrinks above it and stays fully usable. */
+html body main .app-shell > .content { height: auto !important; flex: 1 1 0; min-height: 0; }
+html body main .app-shell > .cli-drawer { position: relative !important; inset: auto !important; flex: 0 0 auto; height: var(--cli-height, 300px) !important; max-height: calc(100% - 78px - 32px - 90px); box-shadow: none; }
+html body main .app-shell > .cli-drawer.cli-drawer-expanded { flex: 1 1 0; height: auto !important; max-height: none; }
+html body main .app-shell:has(> .cli-drawer-expanded) > .content { flex: 0 0 90px; }
+.cli-drawer-grip { position: absolute; top: -3px; left: 0; right: 0; z-index: 3; height: 7px; cursor: ns-resize; }
+.cli-drawer-grip::after { content: ""; position: absolute; top: 2px; left: 50%; width: 42px; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .18); transform: translateX(-50%); }
+.cli-drawer-grip:hover::after { background: rgba(255, 255, 255, .45); }
+
+/* Brand in the top bar; the sidebar starts straight with navigation. */
+.topbar-brand { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; padding-right: 6px; color: var(--ui-ink); font-size: 16px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+.topbar-brand img { width: 24px; height: 24px; border-radius: 6px; }
+html body main .sidebar { padding-top: 16px; }
+/* Favorite the cluster you are on with one click. */
+.topbar-favorite { display: grid; place-items: center; flex: 0 0 auto; width: 36px; height: 36px; border: 1px solid var(--ui-border); border-radius: 10px; color: var(--ui-muted); background: var(--ui-surface); cursor: pointer; transition: color .15s ease, border-color .15s ease, transform .2s cubic-bezier(.34, 1.56, .64, 1); }
+.topbar-favorite:hover { color: #e0a526; border-color: #e0a526; }
+.topbar-favorite:active { transform: scale(.9); }
+.topbar-favorite.topbar-favorite-on { color: #e0a526; border-color: rgba(224, 165, 38, .55); background: rgba(224, 165, 38, .12); }
+@media (max-width: 1240px) { .topbar-brand span { display: none; } }
+/* Column labels sit over the start of their column, like the values below them. */
+html body main .resource-object-columns > .resource-header-cells, html body main .resource-header-cells > .column-cell { text-align: left !important; }
+/* The code editor's textarea is a transparent layer over the colored text. */
+html body main .code-editor textarea { color: transparent !important; background: transparent !important; border: 0 !important; box-shadow: none !important; -webkit-text-fill-color: transparent; }
+
+/* macOS: the top bar is the window's title bar. The window buttons sit over the rail and
+   sidebar, so both start below them, and empty parts of the header drag the window. */
+main.native-titlebar .cluster-rail { padding-top: 64px; }
+main.native-titlebar .sidebar { padding-top: 64px !important; }
+main.native-titlebar .cluster-rail { padding-top: 76px; }
+main.native-titlebar .topbar { -webkit-user-select: none; user-select: none; }
+main.native-titlebar.sidebar-collapsed:not(:has(.cluster-rail)) .topbar { padding-left: 92px; }
+
+/* Port forwarding, inside Pod and Service details. */
+.port-forward-card { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-surface); }
+.port-forward-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.port-forward-head > div { display: grid; gap: 2px; }
+.port-forward-head strong { color: var(--ui-ink); font-size: 13.5px; }
+.port-forward-head small { color: var(--ui-muted); font-size: 12px; }
+.port-forward-head > b { padding: 2px 9px; border-radius: 999px; color: #0f6e56; background: rgba(29, 158, 117, .14); font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+html body main.theme-dark .port-forward-head > b { color: #5dcaa5; }
+.port-forward-rows { display: grid; gap: 6px; }
+.port-forward-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px 12px; border: 1px solid var(--ui-border); border-radius: 10px; background: var(--ui-surface-muted); }
+.port-forward-row.port-forward-live { border-color: rgba(29, 158, 117, .5); background: rgba(29, 158, 117, .07); }
+.port-forward-port { display: grid; min-width: 0; flex: 1; line-height: 1.3; }
+.port-forward-port strong { overflow: hidden; color: var(--ui-ink); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.port-forward-port small { color: var(--ui-muted); font-family: "JetBrains Mono Variable", monospace; font-size: 11.5px; }
+.port-forward-local { display: inline-flex; align-items: center; height: 30px; padding: 0 0 0 9px; border: 1px solid var(--ui-border); border-radius: 8px; color: var(--ui-muted); background: var(--ui-surface); font-family: "JetBrains Mono Variable", monospace; font-size: 12px; }
+.port-forward-local input { width: 64px; height: 28px; padding: 0 8px 0 1px; border: 0 !important; outline: 0; color: var(--ui-ink); background: transparent !important; box-shadow: none !important; font: inherit; }
+.port-forward-start { height: 30px; padding: 0 14px; border: 0; border-radius: 8px; color: #fff; background: var(--ui-accent, #c45c32); font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+.port-forward-start:disabled { opacity: .55; cursor: default; }
+.port-forward-url { padding: 4px 9px; border-radius: 7px; color: #0f6e56; background: rgba(29, 158, 117, .14); font-family: "JetBrains Mono Variable", monospace; font-size: 12.5px; font-weight: 600; }
+html body main.theme-dark .port-forward-url { color: #5dcaa5; }
+.port-forward-actions { display: flex; align-items: center; gap: 5px; }
+.port-forward-actions .log-tool-button { display: inline-flex; align-items: center; gap: 4px; }
+.port-forward-stop-button { height: 28px; padding: 0 10px; border: 1px solid rgba(196, 71, 59, .45); border-radius: 7px; color: #c4473b; background: transparent; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.port-forward-stop-button:hover { color: #fff; background: #c4473b; }
+html body main.theme-dark .port-forward-stop-button { color: #ff9a8f; }
+html body main.theme-dark .port-forward-stop-button:hover { color: #fff; }
+.port-forward-error { margin: -2px 0 0 12px; color: #c4473b; font-size: 12px; }
+html body main.theme-dark .port-forward-error { color: #ff9a8f; }
+.port-forward-empty { margin: 0; color: var(--ui-muted); font-size: 12.5px; }
+.port-forward-custom { border-style: dashed; }
+.port-forward-custom-input { width: 110px; height: 26px; margin-top: 3px; padding: 0 8px; border: 1px solid var(--ui-border) !important; border-radius: 7px; color: var(--ui-ink); background: var(--ui-surface) !important; font-family: "JetBrains Mono Variable", monospace; font-size: 12px; }
+
+/* Cluster tabs under the header: one per open cluster, each remembering its page. */
+.cluster-tabs { display: flex; align-items: flex-end; gap: 4px; flex: 0 0 auto; min-height: 38px; padding: 6px 14px 0; overflow-x: auto; border-bottom: 1px solid var(--ui-border); background: var(--ui-topbar, var(--ui-surface)); scrollbar-width: none; }
+.cluster-tabs::-webkit-scrollbar { display: none; }
+.cluster-tab { position: relative; display: flex; align-items: center; flex: 0 1 auto; max-width: 240px; min-width: 120px; height: 32px; border: 1px solid transparent; border-bottom: 0; border-radius: 9px 9px 0 0; color: var(--ui-muted); background: transparent; transition: background-color .15s ease, color .15s ease; }
+.cluster-tab:hover { color: var(--ui-ink); background: var(--ui-surface-strong); }
+.cluster-tab.cluster-tab-active { color: var(--ui-ink); border-color: var(--ui-border); background: var(--ui-canvas, var(--ui-surface)); }
+.cluster-tab.cluster-tab-active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--ui-canvas, var(--ui-surface)); }
+.cluster-tab > button:first-child { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; height: 100%; padding: 0 4px 0 11px; border: 0; color: inherit; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.cluster-tab > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cluster-tab > button:first-child small { flex: 0 0 auto; color: var(--ui-muted); font-size: 11px; font-weight: 500; }
+.cluster-tab .status-dot { flex: 0 0 auto; width: 7px; height: 7px; }
+.cluster-tab-close { display: grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; margin-right: 6px; border: 0; border-radius: 5px; color: var(--ui-muted); background: transparent; font-size: 15px; line-height: 1; opacity: 0; cursor: pointer; }
+.cluster-tab:hover .cluster-tab-close, .cluster-tab-active .cluster-tab-close { opacity: 1; }
+.cluster-tab-close:hover { color: var(--ui-ink); background: var(--ui-surface-strong); }
+.cluster-tab-new { display: grid; place-items: center; flex: 0 0 auto; width: 28px; height: 28px; margin: 0 0 3px 2px; border: 0; border-radius: 7px; color: var(--ui-muted); background: transparent; cursor: pointer; }
+.cluster-tab-new:hover { color: var(--ui-ink); background: var(--ui-surface-strong); }

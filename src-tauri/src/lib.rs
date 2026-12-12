@@ -1388,6 +1388,14 @@ fn workload_label_selector(manifest: &Value) -> Result<String, String> {
             }
         }
     }
+    // A Service's selector is a plain label map rather than matchLabels/matchExpressions.
+    if parts.is_empty() && !selector.contains_key("matchLabels") && !selector.contains_key("matchExpressions") {
+        for (key, value) in selector {
+            if let Some(value) = value.as_str() {
+                parts.push(format!("{key}={value}"));
+            }
+        }
+    }
     if parts.is_empty() {
         return Err("This workload has an empty pod label selector".to_string());
     }
@@ -4607,6 +4615,15 @@ async fn stop_port_forward(request: StopPortForwardRequest) -> Result<PortForwar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_selectors_resolve_to_pod_label_selectors() {
+        let service = serde_json::json!({ "spec": { "selector": { "app": "api", "tier": "web" } } });
+        assert_eq!(workload_label_selector(&service).unwrap(), "app=api,tier=web");
+        let deployment = serde_json::json!({ "spec": { "selector": { "matchLabels": { "app": "api" } } } });
+        assert_eq!(workload_label_selector(&deployment).unwrap(), "app=api");
+        assert!(workload_label_selector(&serde_json::json!({ "spec": { "selector": {} } })).is_err());
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[tokio::test]
@@ -5611,6 +5628,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_opener::init())
         // The window starts hidden so it never shows an unstyled or unzoomed frame. The
         // frontend reveals it after its first paint; this is only a safety net.
         .on_page_load(|webview, payload| {
