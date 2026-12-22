@@ -1,0 +1,107 @@
+/**
+ * Kuberniva design tokens: the only place colors, type sizes, and radii are chosen.
+ *
+ * Color rules
+ *  - Neutrals carry the interface; color always means something.
+ *  - Blue is the only interactive color (selection, links, primary buttons, focus).
+ *  - Green, amber, and red are reserved for health, so trouble is never confused with a tab.
+ *  - Every text token meets WCAG AA (4.5:1) on every surface token of its theme.
+ */
+:root {
+  color-scheme: light;
+  --topbar-h: 56px;
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, .14), 0 2px 6px rgba(0, 0, 0, .08);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 28%, transparent);
+
+  /* Neutral greys: a white work area, a grey sidebar, blue only for links and focus. */
+  --ui-page: #ffffff;
+  --ui-sidebar-selected: #d4d4d4;
+  --ui-sidebar-hover: #e0e0e0;
+  --ui-primary: #191919;
+  --ui-primary-hover: #3c3c3c;
+  --ui-on-primary: #ffffff;
+  --ui-canvas: #ffffff;
+  --ui-sidebar: #ececec;
+  --ui-topbar: #ffffff;
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f9f9f9;
+  --ui-surface-strong: #f0f0f0;
+  --ui-border: #e4e4e4;
+  --ui-border-strong: #cecece;
+  --ui-ink: #1a1a1a;
+  --ui-copy: #333333;
+  --ui-muted: #5c5c5c;
+  --ui-active: #1a1a1a;
+  --ui-active-soft: #333333;
+  --ui-active-muted: #cecece;
+  --ui-selected: #ececec;
+  --ui-selected-border: #cecece;
+  --ui-selected-muted: #4a4a4a;
+  --ui-accent: #257de0;
+  --ui-accent-strong: #1757ac;
+  --ui-accent-soft: #e9f2fc;
+  --ui-on-accent: #ffffff;
+  --ui-teal: #257de0;
+
+  --c-accent: #257de0;  --c-accent-text: #1757ac; --c-accent-soft: #e9f2fc; --c-accent-line: #b9d5f5;
+  --c-ok: #1f9a3a;      --c-ok-text: #006c10;     --c-ok-soft: #e6f4e8;     --c-ok-line: #b3dcb9;
+  --c-warn: #d98a08;    --c-warn-text: #7d5000;   --c-warn-soft: #fdf3dc;   --c-warn-line: #ecd49a;
+  --c-danger: #d3342f;  --c-danger-text: #a42528; --c-danger-soft: #fcebeb; --c-danger-line: #f0bcbd;
+
+  /* Terminals, logs, and code are always dark, in both themes. */
+  --term-bg: #171717;
+  --term-raised: #202020;
+  --term-line: #333333;
+  --term-ink: #e6e9ee;
+  --term-muted: #97a0af;
+
+  /* YAML and code: follows the theme. */
+  --code-bg: #ffffff; --code-ink: #1a1a1a; --code-dim: #666666; --code-rule: #ececec; --code-active: #f5f5f5;
+  --code-key: #1757ac; --code-string: #006c10; --code-number: #895902; --code-bool: #9a2f86; --code-anchor: #6740b8; --code-changed: #257de0;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --shadow-pop: 0 16px 40px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .4);
+
+  --ui-page: #191919;
+  --ui-sidebar-selected: #2e2e2e;
+  --ui-sidebar-hover: #212121;
+  --ui-primary: #efefef;
+  --ui-primary-hover: #d7d7d7;
+  --ui-on-primary: #191919;
+  --ui-canvas: #191919;
+  --ui-sidebar: #111111;
+  --ui-topbar: #191919;
+  --ui-surface: #1f1f1f;
+  --ui-surface-muted: #1c1c1c;
+  --ui-surface-strong: #2b2b2b;
+  --ui-border: #2e2e2e;
+  --ui-border-strong: #484848;
+  --ui-ink: #ededed;
+  --ui-copy: #d0d0d0;
+  --ui-muted: #a3a3a3;
+  --ui-active: #2b2b2b;
+  --ui-active-soft: #d0d0d0;
+  --ui-active-muted: #a3a3a3;
+  --ui-selected: #303030;
+  --ui-selected-border: #484848;
+  --ui-selected-muted: #bdbdbd;
+  --ui-accent: #5c9fee;
+  --ui-accent-strong: #8dbcf5;
+  --ui-accent-soft: #1c2c40;
+  --ui-on-accent: #0c1526;
+  --ui-teal: #5c9fee;
+
+  --c-accent: #5c9fee;  --c-accent-text: #8dbcf5; --c-accent-soft: #1c2c40; --c-accent-line: #32557f;
+  --c-ok: #3ecb85;      --c-ok-text: #6bdca4;     --c-ok-soft: #143326;     --c-ok-line: #22593f;
+  --c-warn: #f0b140;    --c-warn-text: #f6c768;   --c-warn-soft: #3a2c10;   --c-warn-line: #6a5120;
+  --c-danger: #f26a63;  --c-danger-text: #ff9a94; --c-danger-soft: #401d1d; --c-danger-line: #7a3431;
+
+  --term-bg: #121212;
+  --term-raised: #1a1a1a;
+  --term-line: #2e2e2e;
+
+  --code-bg: #161616; --code-ink: #ededed; --code-dim: #9a9a9a; --code-rule: #2a2a2a; --code-active: #222222;
+  --code-key: #7cc4fa; --code-string: #b9e28c; --code-number: #f4b860; --code-bool: #e88bd7; --code-anchor: #c9a8ff; --code-changed: #5c9fee;
+}

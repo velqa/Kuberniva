@@ -1,3 +1,4 @@
+import { parse, stringify } from 'yaml';
 import releaseNotes from '../../docs/releases/v0.5.3.md?raw';
 export const visualQaCluster = {
   id: 'visual-qa-cluster',
@@ -11,6 +12,25 @@ export const visualQaCluster = {
 };
 
 /** Read-only transport for exercising sleep recovery without any real cluster. */
+type BrowseRequest = { kind: string; name: string; namespace?: string | null };
+const browseSaved = new Map<string, string>();
+
+function browseManifest({ kind, name, namespace }: BrowseRequest): Record<string, unknown> {
+  const saved = browseSaved.get(`${kind}/${name}`);
+  if (saved) return parse(saved) as Record<string, unknown>;
+  const base = kind === 'Pod' ? visualQaPodManifest : kind === 'Deployment' ? visualQaWorkloadManifest : { apiVersion: 'v1', kind, data: kind === 'Secret' ? visualQaSecretValues : visualQaConfigValues };
+  const manifest = structuredClone(base) as Record<string, unknown> & { metadata?: Record<string, unknown>; spec?: Record<string, unknown> };
+  manifest.metadata = {
+    ...manifest.metadata, name, ...(namespace ? { namespace } : {}), resourceVersion: '48213',
+    managedFields: [{ apiVersion: 'v1', fieldsType: 'FieldsV1', fieldsV1: { 'f:metadata': { 'f:labels': {} } }, manager: 'kubectl', operation: 'Update' }],
+  };
+  if (kind === 'Pod') {
+    manifest.metadata.ownerReferences = [{ apiVersion: 'apps/v1', kind: 'Deployment', name: name.split('-')[0], controller: true, uid: 'qa' }];
+    manifest.spec = { ...manifest.spec, nodeName: 'worker-1', serviceAccountName: 'default' };
+  }
+  return manifest;
+}
+
 export async function readVisualQaRequest(command: string, args: Record<string, unknown>, stall = false): Promise<unknown> {
   if (stall) return new Promise(() => {});
   await new Promise((resolve) => setTimeout(resolve, 550));
@@ -21,8 +41,20 @@ export async function readVisualQaRequest(command: string, args: Record<string, 
   }
   if (command === 'list_resource_objects' || command === 'list_resource_snapshot') {
     const request = args.request as { kind: string };
-    const items = request.kind === 'Pod' ? visualQaPods : request.kind === 'Deployment' ? visualQaDeployments : visualQaConfigMaps;
+    const items = request.kind === 'Pod' ? visualQaPods : request.kind === 'Deployment' ? visualQaDeployments : request.kind === 'Service' ? visualQaServices : visualQaConfigMaps;
     return command === 'list_resource_snapshot' ? { items, resourceVersion: 'fixture-snapshot' } : items;
+  }
+  if (command === 'list_workload_pods') return visualQaPods.filter((pod) => pod.name.startsWith(`${(args.request as { name: string }).name}-`));
+  if (command === 'read_pod_logs') return { lines: visualQaLogLines, containers: ['api', 'telemetry-sidecar'], selectedContainer: 'api', ports: [] };
+  if (command === 'get_resource_detail') {
+    const manifest = browseManifest(args.request as BrowseRequest);
+    return { manifest, yaml: stringify(manifest, { lineWidth: 0, indentSeq: false }) };
+  }
+  if (command === 'save_resource_yaml') {
+    const request = args.request as BrowseRequest & { yaml: string };
+    if (request.yaml.includes('qa-conflict')) throw new Error('Operation cannot be fulfilled: the object has been modified; please apply your changes to the latest version');
+    browseSaved.set(`${request.kind}/${request.name}`, request.yaml);
+    return null;
   }
   if (command === 'read_cluster_overview') return visualQaOverview;
   if (command === 'read_cluster_events') return visualQaPodEvents;

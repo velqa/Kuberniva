@@ -16,6 +16,13 @@
   export let onChange: ((value: string) => void) | undefined = undefined;
   /** Hide the status bar (for small, embedded editors). */
   export let status = true;
+  /** Zero-based lines that differ from the saved text; marked in the gutter. */
+  export let changedLines: Set<number> = new Set();
+  /** Zero-based line with a problem, or -1. */
+  export let problemLine = -1;
+  /** Search results, for a parent that shows "2/7". */
+  export let hits = 0;
+  export let hit = 0;
 
   let textarea: HTMLTextAreaElement;
   let scrollTop = 0;
@@ -24,7 +31,11 @@
 
   $: lines = value.split('\n');
   $: needle = search.trim().toLowerCase();
-  $: hitLines = needle ? lines.reduce((count, line) => count + (line.toLowerCase().includes(needle) ? 1 : 0), 0) : 0;
+  $: hitIndexes = needle ? lines.flatMap((line, index) => (line.toLowerCase().includes(needle) ? [index] : [])) : [];
+  $: hitLines = hitIndexes.length;
+  $: hits = hitLines;
+  $: if (hit >= hitLines) hit = 0;
+  $: revealSearch(needle);
   $: gutterWidth = `${Math.max(3, String(lines.length).length) + 2}ch`;
 
   function syncScroll() {
@@ -53,7 +64,19 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (readonly) return;
-    if (event.key === 'Tab') {
+    if ((event.metaKey || event.ctrlKey) && event.key === '/') {
+      // Comment or uncomment every selected line.
+      event.preventDefault();
+      const start = value.lastIndexOf('\n', textarea.selectionStart - 1) + 1;
+      const nextBreak = value.indexOf('\n', textarea.selectionEnd);
+      const end = nextBreak < 0 ? value.length : nextBreak;
+      const block = value.slice(start, end);
+      const commented = block.split('\n').every((line) => !line.trim() || /^\s*#/.test(line));
+      const changed = commented ? block.replace(/^(\s*)# ?/gm, '$1') : block.replace(/^(\s*)(?=\S)/gm, '$1# ');
+      textarea.setSelectionRange(start, end);
+      document.execCommand('insertText', false, changed);
+      textarea.setSelectionRange(start, start + changed.length);
+    } else if (event.key === 'Tab') {
       event.preventDefault();
       const start = textarea.selectionStart;
       const end = textarea.selectionEnd;
@@ -78,25 +101,54 @@
     }
   }
 
-  /** Scrolls the first search match into view. */
-  export function revealMatch() {
-    if (!needle || !textarea) return;
-    const index = lines.findIndex((line) => line.toLowerCase().includes(needle));
-    if (index < 0) return;
+  function showLine(line: number) {
+    if (!textarea) return;
     const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 20;
-    textarea.scrollTop = Math.max(0, index * lineHeight - textarea.clientHeight / 3);
+    const top = line * lineHeight;
+    if (top < textarea.scrollTop + lineHeight || top > textarea.scrollTop + textarea.clientHeight - lineHeight * 3) {
+      textarea.scrollTop = Math.max(0, top - textarea.clientHeight / 3);
+    }
     syncScroll();
+  }
+
+  /** A new search starts at its first match. */
+  function revealSearch(text: string) {
+    hit = 0;
+    if (text) void tick().then(() => { if (hitIndexes.length) showLine(hitIndexes[0]); });
+  }
+
+  /** Moves to the next (1) or previous (-1) matching line. */
+  export function stepMatch(delta: number) {
+    if (!hitIndexes.length) return;
+    hit = (hit + delta + hitIndexes.length) % hitIndexes.length;
+    showLine(hitIndexes[hit]);
+  }
+
+  /** Puts the caret on a line and brings it to the top of the view. */
+  export function goToLine(line: number) {
+    if (!textarea) return;
+    const at = lines.slice(0, line).reduce((total, text) => total + text.length + 1, 0);
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(at, at);
+    const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 20;
+    textarea.scrollTop = Math.max(0, (line - 1) * lineHeight);
+    syncScroll();
+    trackCaret();
+  }
+
+  export function focusEditor() {
+    textarea?.focus({ preventScroll: true });
   }
 </script>
 
 <div class:code-editor-readonly={readonly} class="code-editor" style:--code-gutter={gutterWidth}>
   <div class="code-gutter" aria-hidden="true">
     <div style:transform={`translateY(${-scrollTop}px)`}>
-      {#each lines as _, index}<span class:code-gutter-current={index === caretLine}>{index + 1}</span>{/each}
+      {#each lines as _, index}<span class:code-gutter-current={index === caretLine} class:code-gutter-changed={changedLines.has(index)} class:code-gutter-problem={index === problemLine}>{index + 1}</span>{/each}
     </div>
   </div>
   <div class="code-body">
-    <pre class="code-highlight" aria-hidden="true" style:transform={`translate(${-scrollLeft}px, ${-scrollTop}px)`}>{#each lines as line, index}<span class:code-line-current={index === caretLine} class:code-line-hit={Boolean(needle) && line.toLowerCase().includes(needle)} class="code-line">{#each highlightYamlLine(line, search) as piece}{#if piece.match}<mark class="yaml-{piece.kind}">{piece.text}</mark>{:else}<span class="yaml-{piece.kind}">{piece.text}</span>{/if}{/each}{'\n'}</span>{/each}</pre>
+    <pre class="code-highlight" aria-hidden="true" style:transform={`translate(${-scrollLeft}px, ${-scrollTop}px)`}>{#each lines as line, index}<span class:code-line-current={index === caretLine} class:code-line-problem={index === problemLine} class:code-line-hit-current={index === hitIndexes[hit]} class:code-line-hit={Boolean(needle) && line.toLowerCase().includes(needle)} class="code-line">{#each highlightYamlLine(line, search) as piece}{#if piece.match}<mark class="yaml-{piece.kind}">{piece.text}</mark>{:else}<span class="yaml-{piece.kind}">{piece.text}</span>{/if}{/each}{'\n'}</span>{/each}</pre>
     <textarea
       bind:this={textarea}
       bind:value
@@ -171,7 +223,11 @@
   .code-highlight { position: absolute; inset: 0 auto auto 0; min-width: 100%; pointer-events: none; }
   .code-line { display: block; height: var(--code-line); margin: 0 -18px 0 -14px; padding: 0 18px 0 14px; }
   .code-line-current { background: rgba(255, 255, 255, .05); }
+  .code-gutter span.code-gutter-changed { box-shadow: inset -3px 0 0 var(--code-changed, #7ba7ff); }
+  .code-gutter span.code-gutter-problem { color: #ff8a7e; box-shadow: inset -3px 0 0 #ff8a7e; }
+  .code-line-problem { background: rgba(255, 110, 95, .16); }
   .code-line-hit { background: rgba(250, 199, 117, .09); }
+  .code-line-hit-current { background: rgba(250, 199, 117, .22); }
   mark { border-radius: 3px; color: inherit; background: rgba(250, 199, 117, .45); }
   textarea {
     position: absolute;
@@ -183,7 +239,7 @@
     outline: none;
     color: transparent;
     background: transparent;
-    caret-color: #ffffff;
+    caret-color: var(--code-caret, #ffffff);
   }
   textarea::selection { color: transparent; background: rgba(120, 160, 255, .35); }
   .code-editor-readonly textarea { cursor: text; }

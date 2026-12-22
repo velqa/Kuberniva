@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Kuberniva",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "identifier": "com.kuberniva.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -15,7 +15,7 @@
         "title": "Kuberniva",
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 20, "y": 40 },
+        "trafficLightPosition": { "x": 18, "y": 28 },
         "width": 1360,
         "height": 860,
         "minWidth": 1080,
