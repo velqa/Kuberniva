@@ -20,7 +20,7 @@
   import { matchesSearch, searchTokens } from './lib/object-search';
   import { parseReleaseNotes, type Inline } from './lib/release-notes';
   import { readDeadlineMs, resumeAction, usesInteractiveAuth, withRequestDeadline } from './lib/request-recovery';
-  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Menu, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2, Maximize2, Minimize2, LayoutGrid, Folder, ClipboardPaste, SlidersHorizontal, ArrowRight, ChevronUp } from '@lucide/svelte';
+  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2, Maximize2, Minimize2, LayoutGrid, Folder, ClipboardPaste, SlidersHorizontal, ArrowRight, ChevronUp, X, PanelLeftClose, PanelLeftOpen } from '@lucide/svelte';
   import { kindInfo } from './lib/kind-info';
   import YamlPanel from './lib/YamlPanel.svelte';
   import { hasManagedFields, hideManagedFields } from './lib/yaml-doc';
@@ -124,6 +124,8 @@
   // The one sidebar area whose types are listed under it.
   let sidebarOpenArea = '';
   let sidebarFollowKey = '';
+  /** The sidebar area that was opened without choosing one of its types yet. */
+  let areaHome = '';
   let recentResourceKeys: string[] = [];
   let sidebarResourceCategory: ResourceCategory | 'All resources' = 'All resources';
   let theme: ThemeMode = 'light';
@@ -388,7 +390,7 @@
   /** Unsaved YAML edits, kept in memory when you move to another object. */
   const yamlDrafts = new Map<string, { text: string; raw: string; showManaged: boolean }>();
   type DetailTab = 'overview' | 'logs' | 'terminal' | 'yaml';
-  type Place = { view: View; resource: ResourceDescriptor | null; object: ResourceObject | null; tab: DetailTab; argoKey: string; custom: boolean; label: string };
+  type Place = { view: View; resource: ResourceDescriptor | null; object: ResourceObject | null; tab: DetailTab; argoKey: string; custom: boolean; area: string; label: string };
   let navHistory: NavHistory<Place> = emptyHistory();
   let navBusy = 0;
   let navTicket = 0;
@@ -531,6 +533,8 @@
   $: resourceDirectorySections = buildResourceDirectory(activeResourceCatalog, resourceDirectorySearch, customApiWorkspace);
   $: sidebarCurrentType = currentSidebarType(activeView, selectedResource, workloadResource);
   $: followSidebarArea(sidebarCurrentType);
+  // With the sidebar hidden there is nothing to choose from, so the page lists the types instead.
+  $: areaPage = activeView === 'Resources' && !selectedResource && !sidebarHidden ? areaHome : '';
   // Types next to the open one: the same area, or the same API group for custom resources.
   $: siblingResources = selectedResource && activeView === 'Resources'
     ? sortResourcesForBrowsing(activeResourceCatalog.filter((resource) => (customApiWorkspace ? resource.group === selectedResource?.group : resource.category === selectedResource?.category)))
@@ -623,7 +627,7 @@
     ? listedObjects.findIndex((object) => object.name === editorObject?.name && object.namespace === editorObject?.namespace) : -1;
   $: openRowKey = rowCursor || (openRowIndex >= 0 ? rowKey(listedObjects[openRowIndex]) : '');
   $: editorReferences = objectReferences(editorManifest);
-  $: scheduleVisit(activeClusterId, activeView, listedResource, editorResource, editorObject, detailTab, selectedArgoKey, customApiWorkspace);
+  $: scheduleVisit(activeClusterId, activeView, listedResource, editorResource, editorObject, detailTab, selectedArgoKey, customApiWorkspace, areaPage);
   $: void loadDetailPods(editorResource, editorObject, editorManifest);
   $: { void commandQuery; commandIndex = 0; }
   $: selectedResourceCanOpen = selectedResource?.kind === 'Pod' ? selectedResourcePermissionSet.canViewLogs : selectedResourcePermissionSet.canGet;
@@ -4208,6 +4212,7 @@
     selectedResource = null;
     relatedPods = null;
     relatedObject = null;
+    areaHome = '';
     activeView = view;
     if (view === 'Workloads' || view === 'Resources') {
       liveDataStatus = 'loading';
@@ -4701,16 +4706,30 @@
     if (type) sidebarOpenArea = type.category;
   }
 
-  /** Opens an area on its first type, or folds it when you are already in it. */
-  async function openSidebarArea(title: string, resources: ResourceDescriptor[]) {
-    if (sidebarCurrentType?.category === title || (title === 'Custom Resources' && customApiWorkspace && !selectedResource)) {
+  /** Opens an area without choosing a type for you, or folds it when nothing in it is chosen. */
+  async function openSidebarArea(title: string) {
+    if (areaPage === title || (title === 'Custom Resources' && customApiWorkspace && !selectedResource)) {
       sidebarOpenArea = sidebarOpenArea === title ? '' : title;
       return;
     }
+    if (title === 'Custom Resources') await openResourcesHome(true);
+    else await openAreaPage(title);
+  }
+
+  /** Empty sidebar space moves the window; its scrollbar must still scroll. */
+  function keepSidebarScrollbar(event: MouseEvent) {
+    const nav = event.currentTarget as HTMLElement;
+    if (event.target === nav && nav.scrollHeight > nav.clientHeight && event.clientX > nav.getBoundingClientRect().right - 14) event.stopPropagation();
+  }
+
+  async function openAreaPage(title: string) {
+    const opening = activeView === 'Resources' ? null : navigateTo('Resources');
+    selectedCategory = title === 'Workloads' ? 'All resources' : title as ResourceCategory;
+    sidebarResourceCategory = selectedCategory;
+    showResourceDirectory();
+    areaHome = title;
     sidebarOpenArea = title;
-    if (title === 'Workloads') await navigateTo('Workloads');
-    else if (title === 'Custom Resources') await openResourcesHome(true);
-    else if (resources[0]) await openTreeResource(resources[0]);
+    await opening;
   }
 
   async function openSidebarType(resource: ResourceDescriptor) {
@@ -4748,6 +4767,7 @@
     closeEditor();
     closeYamlEditor();
     selectedResource = null;
+    areaHome = '';
     resourceObjects = [];
     loadingObjects = false;
   }
@@ -6390,11 +6410,11 @@
     const object = listView && editorResource ? editorObject : null;
     const resource = object ? editorResource : listView ? listedResource : null;
     const label = object ? `${resource?.kind} ${object.name}` : resource ? resource.kind : activeView === 'Argo CD' && selectedArgoKey ? `Argo CD · ${selectedArgoKey.split('/').pop()}` : activeView;
-    return { view: activeView, resource, object, tab: object ? detailTab : 'overview', argoKey: activeView === 'Argo CD' ? selectedArgoKey : '', custom: customApiWorkspace, label: !resource && customApiWorkspace ? 'Custom Resources' : label };
+    return { view: activeView, resource, object, tab: object ? detailTab : 'overview', argoKey: activeView === 'Argo CD' ? selectedArgoKey : '', custom: customApiWorkspace, area: areaPage, label: areaPage || (!resource && customApiWorkspace ? 'Custom Resources' : label) };
   }
 
   function placeKey(place: Place) {
-    return [activeClusterId, place.view, place.resource ? resourceKey(place.resource) : '', place.object ? rowKey(place.object) : '', place.argoKey, place.custom ? 'custom' : ''].join('|');
+    return [activeClusterId, place.view, place.resource ? resourceKey(place.resource) : '', place.object ? rowKey(place.object) : '', place.argoKey, place.custom ? 'custom' : '', place.area].join('|');
   }
 
   function visitCurrentPlace() {
@@ -6434,7 +6454,8 @@
     navBusy += 1;
     try {
       if (place.view === 'Argo CD') selectedArgoKey = place.argoKey;
-      if (place.view === 'Resources') await openResourcesHome(place.custom);
+      if (place.area) await openAreaPage(place.area);
+      else if (place.view === 'Resources') await openResourcesHome(place.custom);
       else if (activeView !== place.view) await navigateTo(place.view);
       if (place.view === 'Argo CD') selectedArgoKey = place.argoKey;
       await tick();
@@ -7227,7 +7248,7 @@
   }
 
   // ── Cluster tabs: every opened cluster gets a tab that remembers its page ───────────────
-  type ClusterTab = { clusterId: string; view: View };
+  type ClusterTab = { clusterId: string; view: View; type?: string; label?: string };
   const clusterTabsKey = 'kuberniva.cluster-tabs.v1';
   const TAB_VIEWS = new Set<View>(['Overview', 'Topology', 'Events', 'Argo CD', 'Helm', 'OCM', 'Workloads', 'Resources']);
   let clusterTabs: ClusterTab[] = (() => {
@@ -7247,8 +7268,10 @@
     clusterTabs = [...clusterTabs, { clusterId: activeClusterId, view: TAB_VIEWS.has(activeView) ? activeView : 'Overview' }];
     saveClusterTabs();
   }
-  $: if (!switchingTab && activeClusterId && TAB_VIEWS.has(activeView) && clusterTabs.some((tab) => tab.clusterId === activeClusterId && tab.view !== activeView)) {
-    clusterTabs = clusterTabs.map((tab) => (tab.clusterId === activeClusterId ? { ...tab, view: activeView } : tab));
+  $: tabType = sidebarCurrentType ? resourceKey(sidebarCurrentType) : areaPage;
+  $: tabLabel = areaPage || (sidebarCurrentType ? kindLabel(sidebarCurrentType) : activeViewTitle);
+  $: if (!switchingTab && activeClusterId && TAB_VIEWS.has(activeView) && clusterTabs.some((tab) => tab.clusterId === activeClusterId && (tab.view !== activeView || tab.type !== tabType || tab.label !== tabLabel))) {
+    clusterTabs = clusterTabs.map((tab) => (tab.clusterId === activeClusterId ? { ...tab, view: activeView, type: tabType, label: tabLabel } : tab));
     saveClusterTabs();
   }
   // Tabs for clusters that were removed from the workspace disappear.
@@ -7259,7 +7282,13 @@
     switchingTab = true;
     try {
       await selectCluster(tab.clusterId);
-      if (tab.view !== 'Overview' && activeClusterId === tab.clusterId) await navigateTo(tab.view);
+      if (tab.view === 'Overview' || activeClusterId !== tab.clusterId) return;
+      await tick();
+      const type = tab.type ? accessibleCatalogResources.find((resource) => resourceKey(resource) === tab.type) : null;
+      if (type) await openSidebarType(type);
+      else if (tab.view === 'Resources' && tab.type && (tab.type === 'Workloads' || resourceTreeSections.some((section) => section.title === tab.type))) await openAreaPage(tab.type);
+      else if (tab.view === 'Resources' && tab.label === 'Custom Resources') await openResourcesHome(true);
+      else await navigateTo(tab.view);
     } finally {
       switchingTab = false;
     }
@@ -7742,9 +7771,9 @@
   <meta name="description" content="A calm, fast Kubernetes control surface." />
 </svelte:head>
 
-<main class:native-titlebar={nativeTitlebar} class:sidebar-collapsed={sidebarHidden} class:theme-dark={theme === 'dark'} style:--rail-left={railSide === 'left' ? '56px' : '0px'} style:--rail-right={railSide === 'right' ? '56px' : '0px'} style:--sidebar-width={`${sidebarHidden ? 0 : sidebarWidth}px`} style:--navigator-width={`${resourceNavigatorWidth}px`} style:--resource-object-width={`${resourceObjectPaneWidth}px`}>
+<main class:native-titlebar={nativeTitlebar} class:sidebar-collapsed={sidebarHidden} class:rail-left={railSide === 'left'} class:theme-dark={theme === 'dark'} style:--rail-left={railSide === 'left' ? '56px' : '0px'} style:--rail-right={railSide === 'right' ? '56px' : '0px'} style:--sidebar-width={`${sidebarHidden ? 0 : sidebarWidth}px`} style:--navigator-width={`${resourceNavigatorWidth}px`} style:--resource-object-width={`${resourceObjectPaneWidth}px`}>
   {#if railSide !== 'off'}
-    <nav class:cluster-rail-right={railSide === 'right'} class:cluster-rail-flipping={railFlipping} class="cluster-rail" aria-label="Favorite clusters">
+    <nav class:cluster-rail-right={railSide === 'right'} class:cluster-rail-flipping={railFlipping} class="cluster-rail" aria-label="Favorite clusters" data-tauri-drag-region="deep">
       <div class="cluster-rail-list">
         {#each favoriteClusters as cluster, index (cluster.id)}
           <button class:cluster-rail-active={cluster.id === activeClusterId} class="cluster-rail-item" type="button" style:--favorite-hue={favoriteHue(index)} aria-current={cluster.id === activeClusterId ? 'true' : undefined} aria-label={`${favoriteLabel(cluster)}${index < 9 ? `, Command ${index + 1}` : ''}`} on:click={() => { favoriteContextMenu = null; void selectCluster(cluster.id); }} on:contextmenu={(event) => openFavoriteContextMenu(event, cluster)}>
@@ -7761,7 +7790,7 @@
       {/if}
     </nav>
   {/if}
-  <aside class:sidebar-hidden={sidebarHidden} class:sidebar-flyout-open={sidebarWorkloadMenuOpen || sidebarResourceMenuOpen} class="sidebar" style:width={`${sidebarWidth}px`} style:flex-basis={`${sidebarWidth}px`}>
+  <aside class:sidebar-hidden={sidebarHidden} class:sidebar-flyout-open={sidebarWorkloadMenuOpen || sidebarResourceMenuOpen} class="sidebar" data-tauri-drag-region="deep" style:width={`${sidebarWidth}px`} style:flex-basis={`${sidebarWidth}px`}>
 
     {#snippet sidebarType(resource: ResourceDescriptor)}
       {@const current = sidebarCurrentType !== null && resourceKey(sidebarCurrentType) === resourceKey(resource)}
@@ -7770,7 +7799,7 @@
 
     {#snippet sidebarArea(title: string, label: string, Icon: typeof Database, resources: ResourceDescriptor[])}
       {@const open = sidebarOpenArea === title && resources.length > 0}
-      <button class:active={(!open && sidebarCurrentType?.category === title) || (title === 'Custom Resources' && activeView === 'Resources' && customApiWorkspace && !selectedResource)} class:nav-area-open={open} class="nav-item nav-area" type="button" aria-expanded={open} on:click={() => openSidebarArea(title, resources)}><span class="nav-icon"><Icon size={17} strokeWidth={1.8} /></span>{label}<ChevronRight class="nav-area-chevron" size={14} /></button>
+      <button class:active={areaPage === title || (!open && sidebarCurrentType?.category === title) || (title === 'Custom Resources' && activeView === 'Resources' && customApiWorkspace && !selectedResource)} class:nav-area-open={open} class="nav-item nav-area" type="button" aria-expanded={open} on:click={() => openSidebarArea(title)}><span class="nav-icon"><Icon size={17} strokeWidth={1.8} /></span>{label}<ChevronRight class="nav-area-chevron" size={14} /></button>
       {#if open}
         <div class="nav-subs" role="group" aria-label={`${label} types`}>
           {#if title === 'Custom Resources'}
@@ -7782,7 +7811,8 @@
       {/if}
     {/snippet}
 
-    <nav aria-label="Cluster navigation">
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <nav aria-label="Cluster navigation" on:mousedown={keepSidebarScrollbar}>
       <button class:active={activeView === 'Overview'} class="nav-item" type="button" on:click={() => navigateTo('Overview')}><span class="nav-icon"><LayoutDashboard size={17} strokeWidth={1.8} /></span>Overview</button>
       {#if activeClusterId}<button class:active={activeView === 'Topology'} class="nav-item" type="button" on:click={() => navigateTo('Topology')}><span class="nav-icon"><Waypoints size={17} strokeWidth={1.8} /></span>Topology{#if topologyProblems && topologyKey.startsWith(activeClusterId)}<span class="count count-attention" title="Objects that are failing or missing">{topologyProblems}</span>{/if}</button>{/if}
       <button class:active={activeView === 'Events'} class="nav-item" type="button" on:click={() => navigateTo('Events')}><span class="nav-icon"><ScrollText size={17} strokeWidth={1.8} /></span>Events{#if namespaceClusterEvents.length}<span class="count">{namespaceClusterEvents.length}</span>{/if}</button>
@@ -7794,7 +7824,7 @@
         {#if activeClusterId && argoApplicationResource}<button class:active={activeView === 'Argo CD'} class="nav-item" type="button" on:click={() => navigateTo('Argo CD')}><span class="nav-icon"><GitBranch size={17} strokeWidth={1.8} /></span>Argo CD{#if argoClusterId === activeClusterId && argoSummary.attention.length}<span class="count count-attention" title="Applications that need attention">{argoSummary.attention.length}</span>{/if}</button>{/if}
         {#if activeClusterId && ocmClusterResource}<button class:active={activeView === 'OCM'} class="nav-item" type="button" on:click={() => navigateTo('OCM')}><span class="nav-icon"><Globe size={17} strokeWidth={1.8} /></span>OCM Hub{#if ocmClusterId === activeClusterId && ocmSummary.degraded}<span class="count count-attention" title="Managed clusters that are unavailable">{ocmSummary.degraded}</span>{:else if ocmClusterId === activeClusterId && ocmSummary.total}<span class="count">{ocmSummary.total}</span>{/if}</button>{/if}
 
-        <h2 class="nav-heading">Resources<button class:nav-heading-active={activeView === 'Resources' && !selectedResource && !customApiWorkspace} type="button" title="See every resource type" on:click={() => openResourcesHome(false)}>See all</button></h2>
+        <h2 class="nav-heading">Resources<button class:nav-heading-active={activeView === 'Resources' && !selectedResource && !customApiWorkspace && !areaPage} type="button" title="See every resource type" on:click={() => openResourcesHome(false)}>See all</button></h2>
         {#each resourceTreeSections as section (section.title)}
           {@render sidebarArea(section.title, section.title, sidebarAreaIcons[section.title] || Database, section.resources)}
         {/each}
@@ -7820,7 +7850,7 @@
   <section class="app-shell">
     <header class="topbar" data-tauri-drag-region>
       <div class="toolbar-leading" data-tauri-drag-region>
-        <button class="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} on:click={toggleSidebar}><Menu size={17} strokeWidth={2} /></button>
+        <button class:sidebar-toggle-closed={sidebarHidden} class="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} on:click={toggleSidebar}>{#if sidebarHidden}<PanelLeftOpen size={17} strokeWidth={1.9} /><span>Menu</span>{:else}<PanelLeftClose size={17} strokeWidth={1.9} />{/if}</button>
         {#if activeClusterId}<div class="nav-history" role="group" aria-label="History"><button type="button" aria-label="Back" title={placeAt(navHistory, -1) ? `Back to ${placeAt(navHistory, -1)?.label} · ⌘[` : 'Back · ⌘['} disabled={!placeAt(navHistory, -1)} on:click={() => goHistory(-1)}><ArrowLeft size={16} /></button><button type="button" aria-label="Forward" title={placeAt(navHistory, 1) ? `Forward to ${placeAt(navHistory, 1)?.label} · ⌘]` : 'Forward · ⌘]'} disabled={!placeAt(navHistory, 1)} on:click={() => goHistory(1)}><ArrowRight size={16} /></button></div>{/if}
         <div class="cluster-selector topbar-cluster-selector">
           <button class:cluster-picker-open={clusterPickerOpen} class="cluster-picker" aria-expanded={clusterPickerOpen} on:click={() => (clusterPickerOpen = !clusterPickerOpen)}><span class={`cluster-dot ${clusters.find((cluster) => cluster.id === activeClusterId)?.tone || 'gray'}`}></span><span class="cluster-picker-copy"><small>Active cluster</small><span class="cluster-picker-name">{activeCluster}</span></span><span class="chevron">⌄</span></button>
@@ -7858,8 +7888,8 @@
           {@const cluster = clusters.find((candidate) => candidate.id === tab.clusterId)}
           {#if cluster}
             <div class:cluster-tab-active={tab.clusterId === activeClusterId} class="cluster-tab" role="presentation">
-              <button type="button" role="tab" aria-selected={tab.clusterId === activeClusterId} title={`${cluster.name} · ${tab.view}`} on:click={() => switchClusterTab(tab)} on:auxclick={(event) => event.button === 1 && closeClusterTab(tab.clusterId)}><i class="status-dot {cluster.tone}"></i><span>{favoriteLabel(cluster)}</span><small>{tab.view}</small></button>
-              <button type="button" class="cluster-tab-close" aria-label={`Close ${cluster.name}`} title="Close tab" on:click={() => closeClusterTab(tab.clusterId)}>×</button>
+              <button type="button" role="tab" aria-selected={tab.clusterId === activeClusterId} title={`${cluster.name} · ${tab.label || tab.view}`} on:click={() => switchClusterTab(tab)} on:auxclick={(event) => event.button === 1 && closeClusterTab(tab.clusterId)}><i class="status-dot {cluster.tone}"></i><span>{favoriteLabel(cluster)}</span><small>{tab.label || tab.view}</small></button>
+              <button type="button" class="cluster-tab-close" aria-label={`Close ${cluster.name}`} title="Close tab" on:click={() => closeClusterTab(tab.clusterId)}><X size={13} /></button>
             </div>
           {/if}
         {/each}
@@ -8607,7 +8637,9 @@
           {:else if loadingCatalog}
             <div class="connection-error"><strong>Connecting to {activeCluster}…</strong><p>Reading the live API catalog and namespaces.</p></div>
           {:else}
-            {#if !selectedResource}
+            {#if areaPage}
+              <div class="area-page"><p>Choose a type under {areaPage}</p></div>
+            {:else if !selectedResource}
               <div class="resource-home">
                 <header>
                   <h2>{customApiWorkspace ? 'Custom resources' : 'Resources'}</h2>
