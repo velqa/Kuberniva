@@ -242,7 +242,7 @@ pub(super) async fn start_log_stream<R: tauri::Runtime>(
         if let Some(previous) = streams.remove(&request.stream_id) {
             let _ = previous.send(());
         }
-        if streams.len() >= 8 {
+        if streams.len() >= 48 {
             return Err("Too many open log streams".into());
         }
         streams.insert(request.stream_id.clone(), stop_tx);

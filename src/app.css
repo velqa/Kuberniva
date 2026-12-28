@@ -4882,7 +4882,7 @@ html body main.theme-dark .cluster-selector-empty { color: var(--ui-muted) !impo
 html body main:not(.theme-dark) :is(.cluster-selector-items small, .command-modal kbd, .command-modal small) { color: var(--ui-muted) !important; }
 html body main:not(.theme-dark) .command-secondary-action { color: var(--c-accent-text) !important; }
 
-html body main .cluster-tile-current { color: #fff !important; background: var(--c-accent) !important; }
+html body main .cluster-tile-current { color: #fff !important; background: var(--c-accent-text) !important; }
 html body main.theme-dark .cluster-tile-current { color: #1a1310 !important; background: var(--ui-accent) !important; }
 html body main:not(.theme-dark) .cluster-tile-cta { color: var(--c-accent-text) !important; }
 html body main.theme-dark :is(.command-input, .command-modal input) { color: var(--ui-ink) !important; background: var(--ui-surface-muted) !important; border-color: var(--ui-border-strong) !important; }

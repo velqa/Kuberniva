@@ -37,11 +37,16 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use x509_parser::{parse_x509_certificate, pem::parse_x509_pem};
+mod cloud;
+mod external_secrets;
 mod helm;
 mod live_feeds;
 mod live_resources;
 mod log_stream;
+mod metric_history;
+mod pod_files;
 mod topology;
+mod workload_actions;
 use live_resources::{
     run_resource_watch, spawn_sleep_monitor, ResourceSnapshot, ResourceWatchRequest,
 };
@@ -256,6 +261,9 @@ struct PodLogRequest {
     container: Option<String>,
     since_time: Option<String>,
     tail_lines: Option<i64>,
+    /// Reads the container's last run, for finding out why it restarted.
+    #[serde(default)]
+    previous: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -614,7 +622,12 @@ fn auth_method_for(kubeconfig: &Kubeconfig, user: Option<&str>) -> String {
             .and_then(|candidate| candidate.auth_info.as_ref())
     });
     match auth_info {
-        Some(auth) if auth.exec.is_some() => "OIDC / exec".to_string(),
+        Some(auth) if auth.exec.is_some() => auth
+            .exec
+            .as_ref()
+            .and_then(cloud::token_provider)
+            .map(|provider| format!("{provider} sign-in"))
+            .unwrap_or_else(|| "OIDC / exec".to_string()),
         Some(auth) if auth.auth_provider.is_some() => "OIDC provider".to_string(),
         Some(auth) if auth.token.is_some() || auth.token_file.is_some() => {
             "Bearer token".to_string()
@@ -1117,7 +1130,10 @@ fn category_for(group: &str, plural: &str) -> (String, bool, bool) {
     // Gateway API resources are CRD-backed in most clusters, but they form a
     // first-class operational surface. Keep them out of the generic custom
     // resource bucket so Gateways and Routes are immediately discoverable.
-    let category = if group == "gateway.networking.k8s.io" {
+    let category = if group == "external-secrets.io" {
+        // External Secrets sit next to the Secrets they create.
+        "Configuration"
+    } else if group == "gateway.networking.k8s.io" {
         "Gateway APIs"
     } else if group == "admissionregistration.k8s.io"
         && (plural.ends_with("admissionpolicies") || plural.ends_with("admissionpolicybindings"))
@@ -1682,24 +1698,34 @@ fn configure_desktop_exec_path() {
     });
 }
 
+fn exec_config_for<'a>(
+    kubeconfig: &'a Kubeconfig,
+    requested_context: Option<&str>,
+) -> Option<&'a kube::config::ExecConfig> {
+    let context_name = requested_context.or(kubeconfig.current_context.as_deref())?;
+    let user = kubeconfig
+        .contexts
+        .iter()
+        .find(|candidate| candidate.name == context_name)?
+        .context
+        .as_ref()?
+        .user
+        .as_deref()?;
+    kubeconfig
+        .auth_infos
+        .iter()
+        .find(|candidate| candidate.name == user)?
+        .auth_info
+        .as_ref()?
+        .exec
+        .as_ref()
+}
+
 fn exec_command_for(
     kubeconfig: &Kubeconfig,
     requested_context: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    let context_name = requested_context.or(kubeconfig.current_context.as_deref())?;
-    let context = kubeconfig
-        .contexts
-        .iter()
-        .find(|candidate| candidate.name == context_name)
-        .and_then(|candidate| candidate.context.as_ref())?;
-    let auth_info = context.user.as_deref().and_then(|user| {
-        kubeconfig
-            .auth_infos
-            .iter()
-            .find(|candidate| candidate.name == user)
-            .and_then(|candidate| candidate.auth_info.as_ref())
-    })?;
-    let exec = auth_info.exec.as_ref()?;
+    let exec = exec_config_for(kubeconfig, requested_context)?;
     Some((exec.command.clone()?, exec.install_hint.clone()))
 }
 
@@ -1759,6 +1785,9 @@ async fn client_for(path: Option<String>, context: Option<String>) -> Result<Cli
     };
     let kubeconfig = load_kubeconfig(path.as_deref())?;
     validate_exec_command(&kubeconfig, options.context.as_deref())?;
+    if let Some(exec) = exec_config_for(&kubeconfig, options.context.as_deref()) {
+        cloud::check_sign_in(exec).await?;
+    }
     let config = Config::from_custom_kubeconfig(kubeconfig, &options)
         .await
         .map_err(|error| error.to_string())?;
@@ -3581,6 +3610,7 @@ async fn read_pod_logs_inner(request: PodLogRequest) -> Result<PodLogResponse, S
                 container: selected_container.clone(),
                 since_seconds,
                 tail_lines,
+                previous: request.previous,
                 timestamps: true,
                 ..Default::default()
             },
@@ -5617,6 +5647,8 @@ users:
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub use cloud::run_token_command;
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(
@@ -5641,6 +5673,22 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            cloud::cloud_accounts,
+            cloud::cloud_local_sources,
+            cloud::cloud_start_sign_in,
+            cloud::cloud_finish_sign_in,
+            cloud::cloud_cancel_sign_in,
+            cloud::cloud_use_local_sign_in,
+            cloud::cloud_remove_account,
+            cloud::cloud_clusters,
+            cloud::cloud_connect,
+            external_secrets::external_secrets_overview,
+            metric_history::read_metric_history,
+            pod_files::list_pod_files,
+            pod_files::download_pod_path,
+            pod_files::upload_pod_file,
+            workload_actions::workload_action,
+            workload_actions::apply_manifests,
             import_pasted_kubeconfig,
             read_kubeconfig_contexts,
             invalidate_cluster_client,
@@ -5684,6 +5732,8 @@ pub fn run() {
             stop_port_forward
         ])
         .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || cloud::refresh_program_paths(&handle));
             spawn_sleep_monitor(app.handle().clone());
             Ok(())
         })

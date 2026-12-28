@@ -11,6 +11,51 @@ export const visualQaCluster = {
   kubeconfigPath: '/tmp/kuberniva-visual-qa.yaml',
 };
 
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+const qaEsoSecret = (name: string, over: Record<string, unknown> = {}) => ({
+  name, namespace: 'platform', state: 'synced', reason: 'SecretSynced', message: 'secret synced', target: `${name}-credentials`, creationPolicy: 'Owner',
+  storeKind: 'ClusterSecretStore', storeName: 'vault-prod', storeState: 'ready', storeMessage: 'store validated', provider: 'vault', refreshInterval: '1h0m0s',
+  refreshedAt: ago(12), nextRefreshAt: ago(-48), changedAt: ago(60 * 24 * 9), keys: [{ secretKey: 'username', remoteKey: `apps/${name}`, property: 'username' }, { secretKey: 'password', remoteKey: `apps/${name}`, property: 'password' }],
+  users: [{ kind: 'Deployment', name, pod: `${name}-1`, pods: 3, uses: ['environment'], outdatedPods: 0 }], ...over,
+});
+const qaSeries = (scale: number, phase: number) => Array.from({ length: 120 }, (_, index) => [Math.round(Date.now() / 1000) - (119 - index) * 30, scale * (1 + 0.35 * Math.sin(index / 9 + phase) + 0.12 * Math.sin(index / 2.3 + phase))]);
+let qaCloudAccounts = [{ id: 'eks-1', provider: 'eks', method: 'sso', label: 'my-company.awsapps.com' }, { id: 'gke-1', provider: 'gke', method: 'cli', label: 'platform@example.com' }];
+const qaCloud = (name: string, scope: string, location: string, version: string, status = 'ACTIVE') => ({ name, scope, scopeId: scope, location, version, status, running: status === 'ACTIVE' || status === 'RUNNING', resourceId: `${scope}/${name}`, role: 'PlatformAdmin', roles: name === 'payments-prod' ? ['PlatformAdmin', 'ReadOnly'] : ['PlatformAdmin'] });
+/** Answers for External Secrets, metrics, files, cloud accounts, and creating from YAML. */
+const newFeatureReads: Record<string, (request: Record<string, unknown> | undefined, args: Record<string, unknown>) => unknown> = {
+  external_secrets_overview: () => ({
+    operator: { name: 'external-secrets', namespace: 'external-secrets', ready: 1, desired: 1, version: 'v1.2.0' },
+    secrets: [
+      qaEsoSecret('api', { changedAt: ago(95), users: [{ kind: 'Deployment', name: 'api', pod: 'api-1', pods: 3, uses: ['environment'], outdatedPods: 2 }] }),
+      qaEsoSecret('billing', { state: 'failed', message: 'could not get secret data from provider: secret "apps/billing" not found' }),
+      qaEsoSecret('mailer', { state: 'failed', storeName: 'aws-legacy', storeKind: 'SecretStore', storeState: 'failed', storeMessage: 'AccessDeniedException: not authorized to perform sts:AssumeRole', provider: 'aws', refreshedAt: ago(60 * 26), nextRefreshAt: ago(60 * 25), users: [] }),
+      qaEsoSecret('platform-settings', { target: 'platform-settings' }), qaEsoSecret('search'), qaEsoSecret('session', { provider: 'generator', storeName: '', refreshInterval: 'once', nextRefreshAt: null }),
+    ],
+    stores: [
+      { kind: 'ClusterSecretStore', name: 'vault-prod', namespace: '', state: 'ready', reason: 'Valid', message: 'store validated', provider: 'vault', usedBy: 4 },
+      { kind: 'SecretStore', name: 'aws-legacy', namespace: 'platform', state: 'failed', reason: 'InvalidProviderConfig', message: 'AccessDeniedException: not authorized to perform sts:AssumeRole', provider: 'aws', usedBy: 1 },
+    ],
+    others: [{ kind: 'PushSecret', name: 'tls-backup', namespace: 'platform', state: 'ready', message: '' }], notes: [],
+  }),
+  read_metric_history: (request) => {
+    const pods = request?.pods as string[];
+    return { source: 'monitoring/prometheus-server:80', cpu: pods.map((name, index) => ({ name, points: qaSeries(0.12 + index * 0.06, index) })), memory: pods.map((name, index) => ({ name, points: qaSeries(2.1e8 + index * 6e7, index + 1) })) };
+  },
+  list_pod_files: (request) => request?.path === '/root' ? Promise.reject(new Error("ls: can't open '/root/': Permission denied")) : ['app', 'etc', 'root', 'var'].map((name) => ({ name, kind: 'folder', size: 4096, modified: 'Dec 20 09:14', mode: 'drwxr-xr-x', linkTarget: null }))
+    .concat([{ name: 'bin', kind: 'link', size: 7, modified: 'Dec 02 2025', mode: 'lrwxrwxrwx', linkTarget: 'usr/bin' as never }, { name: 'server.log', kind: 'file', size: 1_843_200, modified: 'Dec 28 10:02', mode: '-rw-r--r--', linkTarget: null }]),
+  workload_action: (request) => (request?.action === 'run-now' ? 'report-manual-1' : null),
+  apply_manifests: (request) => [...String(request?.yaml).matchAll(/^kind: (\w+)[\s\S]*?^ {2}name: (\S+)/gm)].map(([, kind, name]) => ({ kind, group: '', name, namespace: request?.namespace, exists: name === 'my-config', error: name.includes('bad') ? 'admission webhook denied the request' : null })),
+  cloud_accounts: () => qaCloudAccounts,
+  cloud_local_sources: () => ({ awsProfiles: [{ name: 'default', region: 'us-east-1', kind: 'keys', ssoStartUrl: '', ssoRegion: '' }], awsCli: true, azureCli: false, googleCli: true, googleDefault: false }),
+  cloud_clusters: (_request, args) => args.accountId === 'eks-1'
+    ? { clusters: [qaCloud('payments-prod', 'Payments', 'us-east-1', '1.35'), qaCloud('payments-staging', 'Payments', 'us-east-1', '1.35'), qaCloud('analytics', 'Data', 'eu-west-1', '1.34', 'UPDATING')], notes: ['Sandbox: no role in this account can list clusters'] }
+    : { clusters: [qaCloud('platform-eu', 'platform-prod', 'europe-west1', '1.35.2-gke.100', 'RUNNING')], notes: [] },
+  cloud_start_sign_in: () => ({ signInId: 'qa', url: 'https://login.microsoft.com/device', code: 'HJKL-WXYZ' }),
+  cloud_finish_sign_in: () => new Promise(() => {}),
+  cloud_cancel_sign_in: () => null,
+  cloud_remove_account: (_request, args) => { qaCloudAccounts = qaCloudAccounts.filter((account) => account.id !== args.accountId); return null; },
+};
+
 /** Read-only transport for exercising sleep recovery without any real cluster. */
 type BrowseRequest = { kind: string; name: string; namespace?: string | null };
 const browseSaved = new Map<string, string>();
@@ -41,7 +86,7 @@ export async function readVisualQaRequest(command: string, args: Record<string, 
   }
   if (command === 'list_resource_objects' || command === 'list_resource_snapshot') {
     const request = args.request as { kind: string };
-    const items = request.kind === 'Pod' ? visualQaPods : request.kind === 'Deployment' ? visualQaDeployments : request.kind === 'Service' ? visualQaServices : visualQaConfigMaps;
+    const items = request.kind === 'Pod' ? visualQaPods : request.kind === 'Deployment' ? visualQaDeployments : request.kind === 'Service' ? visualQaServices : request.kind === 'ExternalSecret' ? ['api', 'billing', 'mailer', 'platform-settings', 'search', 'session'].map((name) => ({ name, namespace: 'platform', createdAt: ago(60 * 24 * 30) })) : request.kind === 'SecretStore' ? [{ name: 'aws-legacy', namespace: 'platform' }] : request.kind === 'ClusterSecretStore' ? [{ name: 'vault-prod' }] : visualQaConfigMaps;
     return command === 'list_resource_snapshot' ? { items, resourceVersion: 'fixture-snapshot' } : items;
   }
   if (command === 'list_workload_pods') return visualQaPods.filter((pod) => pod.name.startsWith(`${(args.request as { name: string }).name}-`));
@@ -57,6 +102,7 @@ export async function readVisualQaRequest(command: string, args: Record<string, 
     return null;
   }
   if (command === 'read_cluster_overview') return visualQaOverview;
+  if (command in newFeatureReads) return newFeatureReads[command](args.request as Record<string, unknown> | undefined, args);
   if (command === 'read_cluster_events') return visualQaPodEvents;
   throw new Error(`Unsupported visual QA read: ${command}`);
 }
@@ -86,6 +132,10 @@ export const visualQaResources = [
   { group: '', version: 'v1', apiVersion: 'v1', kind: 'ConfigMap', plural: 'configmaps', namespaced: true, category: 'Configuration', custom: false, crd: false },
   { group: '', version: 'v1', apiVersion: 'v1', kind: 'Secret', plural: 'secrets', namespaced: true, category: 'Configuration', custom: false, crd: false },
   { group: '', version: 'v1', apiVersion: 'v1', kind: 'Service', plural: 'services', namespaced: true, category: 'Network', custom: false, crd: false },
+  { group: 'external-secrets.io', version: 'v1', apiVersion: 'external-secrets.io/v1', kind: 'ExternalSecret', plural: 'externalsecrets', namespaced: true, category: 'Configuration', custom: true, crd: true },
+  { group: 'external-secrets.io', version: 'v1', apiVersion: 'external-secrets.io/v1', kind: 'SecretStore', plural: 'secretstores', namespaced: true, category: 'Configuration', custom: true, crd: true },
+  { group: 'external-secrets.io', version: 'v1', apiVersion: 'external-secrets.io/v1', kind: 'ClusterSecretStore', plural: 'clustersecretstores', namespaced: false, category: 'Configuration', custom: true, crd: true },
+  { group: 'external-secrets.io', version: 'v1', apiVersion: 'external-secrets.io/v1', kind: 'PushSecret', plural: 'pushsecrets', namespaced: true, category: 'Configuration', custom: true, crd: true },
   { group: 'gateway.networking.k8s.io', version: 'v1', apiVersion: 'gateway.networking.k8s.io/v1', kind: 'HTTPRoute', plural: 'httproutes', namespaced: true, category: 'Gateway APIs', custom: true, crd: true },
   { group: '', version: 'v1', apiVersion: 'v1', kind: 'Namespace', plural: 'namespaces', namespaced: false, category: 'Cluster', custom: false, crd: false },
   { group: 'platform.example.io', version: 'v1beta1', apiVersion: 'platform.example.io/v1beta1', kind: 'TenantPolicy', plural: 'tenantpolicies', namespaced: true, category: 'Custom Resources', custom: true, crd: true },
@@ -351,6 +401,7 @@ export const visualQaConfigMaps = [
   'gateway-routing',
   'logging-config',
   'worker-environment',
+  'platform-settings',
 ].map((name, index) => ({
   name,
   namespace: 'platform',
