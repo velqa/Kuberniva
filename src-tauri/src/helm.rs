@@ -10,7 +10,7 @@ use std::io::Read;
 pub(super) struct HelmRequest {
     kubeconfig_path: Option<String>,
     context: Option<String>,
-    /// A namespace, or "all namespaces".
+    /// Namespaces separated by commas, or "all namespaces".
     namespace: Option<String>,
     name: Option<String>,
     revision: Option<i64>,
@@ -78,13 +78,6 @@ pub(super) fn release_summary(release: &Value) -> HelmRelease {
     }
 }
 
-fn secrets_api(client: Client, namespace: Option<&str>) -> Api<k8s_openapi::api::core::v1::Secret> {
-    match namespace.filter(|scope| !scope.is_empty() && *scope != "all namespaces") {
-        Some(namespace) => Api::namespaced(client, namespace),
-        None => Api::all(client),
-    }
-}
-
 async fn release_secrets(
     client: Client,
     namespace: Option<&str>,
@@ -94,8 +87,11 @@ async fn release_secrets(
         Some(name) => format!("owner=helm,name={name}"),
         None => "owner=helm".to_string(),
     };
-    let secrets = secrets_api(client, namespace)
-        .list(&ListParams::default().labels(&selector))
+    let apis = namespace_scope::typed_apis::<k8s_openapi::api::core::v1::Secret>(
+        &client,
+        &namespace_scope::namespaces_in(namespace),
+    );
+    let secrets = namespace_scope::list_each(apis, &ListParams::default().labels(&selector))
         .await
         .map_err(|error| {
             let message = error.to_string();
@@ -107,7 +103,6 @@ async fn release_secrets(
             }
         })?;
     Ok(secrets
-        .items
         .into_iter()
         .filter(|secret| secret.type_.as_deref() == Some("helm.sh/release.v1"))
         .filter_map(|secret| {

@@ -858,7 +858,7 @@ export function visualQaTopology(args: Record<string, unknown>) {
   pods(cache, web, 'edge-cache', 4);
 
   const scope = String((args.request as Record<string, unknown> | undefined)?.namespace || 'all namespaces');
-  const keep = (namespace: string) => scope === 'all namespaces' || scope === namespace;
+  const keep = (namespace: string) => scope === 'all namespaces' || scope.split(',').includes(namespace);
   const kept = new Set(nodes.filter((node) => keep(node.namespace)).map((node) => node.id));
   return { nodes: nodes.filter((node) => kept.has(node.id)), edges: edges.filter((edge) => kept.has(edge.from) && kept.has(edge.to)), warnings: [] as string[] };
 }

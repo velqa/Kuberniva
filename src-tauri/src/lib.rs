@@ -44,6 +44,7 @@ mod live_feeds;
 mod live_resources;
 mod log_stream;
 mod metric_history;
+mod namespace_scope;
 mod pod_files;
 mod topology;
 mod workload_actions;
@@ -1568,16 +1569,15 @@ async fn pod_usage_map(
         kind: "PodMetrics".to_string(),
         plural: "pods".to_string(),
     };
-    let api = match namespace.filter(|value| *value != "all namespaces") {
-        Some(namespace) => Api::<DynamicObject>::namespaced_with(client, namespace, &resource),
-        None => Api::<DynamicObject>::all_with(client, &resource),
+    let apis = namespace_scope::dynamic_apis(
+        &client,
+        &namespace_scope::namespaces_in(namespace),
+        &resource,
+    );
+    let Ok(metrics) = namespace_scope::list_each(apis, &ListParams::default()).await else {
+        return HashMap::new();
     };
-    let response = match api.list(&ListParams::default()).await {
-        Ok(response) => response,
-        Err(_) => return HashMap::new(),
-    };
-    response
-        .items
+    metrics
         .into_iter()
         .filter_map(|metric| {
             let name = metric.metadata.name?;

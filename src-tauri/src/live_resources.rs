@@ -239,7 +239,88 @@ fn snapshot_version(current: Option<&str>, metadata: &ListMeta) -> Result<String
     Ok(next.to_string())
 }
 
+/// Where each namespace's watch continues. One namespace (or the whole cluster) uses the
+/// server's own version; several are kept as `name=version` pairs, since each list has its own.
+#[derive(Debug, Clone, PartialEq)]
+struct Cursors(Vec<(String, String)>);
+
+impl Cursors {
+    /// `None` when the text does not cover exactly these requests, so a new snapshot is read.
+    fn parse(text: &str, scopes: &[ResourceRequest]) -> Option<Self> {
+        let name = |request: &ResourceRequest| request.namespace.clone().unwrap_or_default();
+        let usable = |version: &str| !version.is_empty() && version != "0";
+        if let [only] = scopes {
+            return (usable(text) && !text.contains('='))
+                .then(|| Self(vec![(name(only), text.into())]));
+        }
+        let parts = text
+            .split(',')
+            .map(|part| part.split_once('='))
+            .collect::<Option<Vec<_>>>()?;
+        let matches = parts.len() == scopes.len()
+            && parts
+                .iter()
+                .zip(scopes)
+                .all(|((scope, version), request)| *scope == name(request) && usable(version));
+        matches.then(|| {
+            Self(
+                parts
+                    .into_iter()
+                    .map(|(scope, version)| (scope.into(), version.into()))
+                    .collect(),
+            )
+        })
+    }
+
+    fn text(&self) -> String {
+        match self.0.as_slice() {
+            [(_, version)] => version.clone(),
+            many => many
+                .iter()
+                .map(|(scope, version)| format!("{scope}={version}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        }
+    }
+}
+
 async fn snapshot_with_client(
+    client: Client,
+    request: &ResourceRequest,
+) -> Result<ResourceSnapshot, String> {
+    let scopes = namespace_scope::per_namespace(request);
+    let names: Vec<String> = scopes
+        .iter()
+        .map(|scope| scope.namespace.clone().unwrap_or_default())
+        .collect();
+    let parts = namespace_scope::read_each(scopes, |scope| {
+        let client = client.clone();
+        async move { namespace_snapshot(client, &scope).await }
+    })
+    .await?;
+    let mut cursors = Vec::new();
+    let mut items = Vec::new();
+    let mut columns = Vec::new();
+    for (name, part) in names.into_iter().zip(parts) {
+        cursors.push((name, part.resource_version));
+        items.extend(part.items);
+        if columns.is_empty() {
+            columns = part.columns;
+        }
+    }
+    items.sort_by(|left, right| {
+        left.namespace
+            .cmp(&right.namespace)
+            .then(left.name.cmp(&right.name))
+    });
+    Ok(ResourceSnapshot {
+        items,
+        resource_version: Cursors(cursors).text(),
+        columns,
+    })
+}
+
+async fn namespace_snapshot(
     client: Client,
     request: &ResourceRequest,
 ) -> Result<ResourceSnapshot, String> {
@@ -300,11 +381,6 @@ async fn snapshot_with_client(
         }
         continuation = next;
     }
-    items.sort_by(|left, right| {
-        left.namespace
-            .cmp(&right.namespace)
-            .then(left.name.cmp(&right.name))
-    });
     Ok(ResourceSnapshot {
         items,
         resource_version: version.unwrap_or_default(),
@@ -423,6 +499,36 @@ async fn watch_stream(
     }
 }
 
+type ScopedEvent = (usize, Option<Result<RowEvent, kube::Error>>);
+
+/// Watches every namespace at once. Each event carries the index of its namespace, and
+/// `None` marks that namespace's watch as ended, so all of them reopen from their cursors.
+async fn watch_streams(
+    client: Client,
+    scopes: &[ResourceRequest],
+    cursors: &Cursors,
+) -> Result<BoxStream<'static, ScopedEvent>, kube::Error> {
+    let targets = scopes
+        .iter()
+        .cloned()
+        .zip(cursors.0.iter().map(|(_, version)| version.clone()))
+        .collect::<Vec<_>>();
+    let streams = namespace_scope::read_each(targets, |(scope, version)| {
+        let client = client.clone();
+        async move { watch_stream(client, &scope, &version).await }
+    })
+    .await?;
+    Ok(
+        futures_util::stream::select_all(streams.into_iter().enumerate().map(|(index, stream)| {
+            stream
+                .map(move |event| (index, Some(event)))
+                .chain(futures_util::stream::once(async move { (index, None) }))
+                .boxed()
+        }))
+        .boxed(),
+    )
+}
+
 struct Publisher {
     app: tauri::AppHandle,
     id: String,
@@ -463,9 +569,14 @@ impl Publisher {
             },
         );
     }
-    fn flush(&mut self, version: &Option<String>) {
+    fn flush(&mut self, cursors: &Option<Cursors>) {
         if !self.pending.is_empty() {
-            self.emit("delta", Vec::new(), version.clone(), None);
+            self.emit(
+                "delta",
+                Vec::new(),
+                cursors.as_ref().map(Cursors::text),
+                None,
+            );
         }
     }
 }
@@ -477,6 +588,12 @@ fn forbidden(error: &kube::Error) -> bool {
     matches!(error, kube::Error::Api(response) if response.code == 403)
 }
 
+fn advance(cursors: &mut Option<Cursors>, index: usize, version: Option<&str>) {
+    if let (Some(cursors), Some(version)) = (cursors, version.filter(|text| !text.is_empty())) {
+        cursors.0[index].1 = version.into();
+    }
+}
+
 pub(super) async fn run_resource_watch(
     app: tauri::AppHandle,
     watch_id: String,
@@ -484,9 +601,10 @@ pub(super) async fn run_resource_watch(
     mut stop: oneshot::Receiver<()>,
 ) {
     let request = watch.resource;
-    let mut version = watch
+    let scopes = namespace_scope::per_namespace(&request);
+    let mut cursors = watch
         .resource_version
-        .filter(|version| !version.is_empty() && version != "0");
+        .and_then(|text| Cursors::parse(&text, &scopes));
     let mut publisher = Publisher {
         app,
         id: watch_id,
@@ -502,7 +620,7 @@ pub(super) async fn run_resource_watch(
         };
         let connection = async {
             let client = client.map_err(|_| "Watch connection timed out".to_string())??;
-            if version.is_none() {
+            if cursors.is_none() {
                 publisher.emit("resetBegin", Vec::new(), None, None);
                 let snapshot = tokio::time::timeout(
                     Duration::from_secs(60),
@@ -514,34 +632,51 @@ pub(super) async fn run_resource_watch(
                     publisher.emit("resetChunk", chunk.to_vec(), None, None);
                     tokio::task::yield_now().await;
                 }
-                version = Some(snapshot.resource_version);
+                cursors = Some(
+                    Cursors::parse(&snapshot.resource_version, &scopes)
+                        .ok_or("The API returned a snapshot without a resourceVersion")?,
+                );
                 publisher.columns = snapshot.columns;
-                publisher.emit("resetEnd", Vec::new(), version.clone(), None);
+                publisher.emit(
+                    "resetEnd",
+                    Vec::new(),
+                    cursors.as_ref().map(Cursors::text),
+                    None,
+                );
             }
             let opening = tokio::time::timeout(
                 Duration::from_secs(35),
-                watch_stream(client, &request, version.as_deref().unwrap_or_default()),
+                watch_streams(
+                    client,
+                    &scopes,
+                    cursors.as_ref().ok_or("The watch has no starting point")?,
+                ),
             )
             .await
             .map_err(|_| "Watch connection timed out".to_string())?;
             let mut stream = match opening {
                 Ok(stream) => stream,
                 Err(error) if expired(&error) => {
-                    version = None;
+                    cursors = None;
                     return Ok(());
                 }
                 Err(error) if forbidden(&error) => {
                     publisher.emit(
                         "forbidden",
                         Vec::new(),
-                        version.clone(),
+                        cursors.as_ref().map(Cursors::text),
                         Some(error.to_string()),
                     );
                     return Err("watch-forbidden".to_string());
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            publisher.emit("connected", Vec::new(), version.clone(), None);
+            publisher.emit(
+                "connected",
+                Vec::new(),
+                cursors.as_ref().map(Cursors::text),
+                None,
+            );
             let opened_at = std::time::Instant::now();
             let mut flush = tokio::time::interval(BATCH_INTERVAL);
             flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -555,37 +690,37 @@ pub(super) async fn run_resource_watch(
                     // After sleep or a network change the socket may be dead without an error;
                     // reopen now, resuming from the exact cursor (no snapshot, no UI reset).
                     _ = resume_signal().notified() => {
-                        publisher.flush(&version);
+                        publisher.flush(&cursors);
                         return Ok(());
                     }
-                    _ = flush.tick() => publisher.flush(&version),
-                    event = stream.next() => match event {
+                    _ = flush.tick() => publisher.flush(&cursors),
+                    Some((index, event)) = stream.next() => match event {
                         Some(Ok(RowEvent::Upsert(row))) => {
                             delay = 1;
-                            if row.resource_version.is_some() { version = row.resource_version.clone(); }
+                            advance(&mut cursors, index, row.resource_version.as_deref());
                             publisher.pending.push(Change { action: "upsert", object: row });
                         }
                         Some(Ok(RowEvent::Delete(row))) => {
                             delay = 1;
-                            if row.resource_version.is_some() { version = row.resource_version.clone(); }
+                            advance(&mut cursors, index, row.resource_version.as_deref());
                             publisher.pending.push(Change { action: "delete", object: row });
                         }
                         Some(Ok(RowEvent::Bookmark(cursor))) => {
                             delay = 1;
-                            if !cursor.is_empty() { version = Some(cursor); }
-                            publisher.flush(&version);
+                            advance(&mut cursors, index, Some(&cursor));
+                            publisher.flush(&cursors);
                         }
-                        Some(Ok(RowEvent::Expired)) => { publisher.flush(&version); version = None; return Ok(()); }
+                        Some(Ok(RowEvent::Expired)) => { publisher.flush(&cursors); cursors = None; return Ok(()); }
                         Some(Ok(RowEvent::Forbidden(error))) => {
-                            publisher.flush(&version);
-                            publisher.emit("forbidden", Vec::new(), version.clone(), Some(error));
+                            publisher.flush(&cursors);
+                            publisher.emit("forbidden", Vec::new(), cursors.as_ref().map(Cursors::text), Some(error));
                             return Err("watch-forbidden".to_string());
                         }
                         Some(Ok(RowEvent::Failed(error))) => return Err(error),
-                        Some(Err(error)) if expired(&error) => { publisher.flush(&version); version = None; return Ok(()); }
+                        Some(Err(error)) if expired(&error) => { publisher.flush(&cursors); cursors = None; return Ok(()); }
                         Some(Err(error)) => return Err(error.to_string()),
                         None => {
-                            publisher.flush(&version);
+                            publisher.flush(&cursors);
                             if opened_at.elapsed() < Duration::from_secs(1) { return Err("Watch connection closed immediately".to_string()); }
                             delay = 1;
                             return Ok(());
@@ -593,7 +728,7 @@ pub(super) async fn run_resource_watch(
                     }
                 }
                 if publisher.pending.len() >= BATCH_SIZE {
-                    publisher.flush(&version);
+                    publisher.flush(&cursors);
                 }
             }
         };
@@ -601,12 +736,17 @@ pub(super) async fn run_resource_watch(
             _ = &mut stop => return,
             result = connection => result,
         };
-        publisher.flush(&version);
+        publisher.flush(&cursors);
         if let Err(error) = result {
             if error == "watch-forbidden" {
                 return;
             }
-            publisher.emit("reconnecting", Vec::new(), version.clone(), Some(error));
+            publisher.emit(
+                "reconnecting",
+                Vec::new(),
+                cursors.as_ref().map(Cursors::text),
+                Some(error),
+            );
             let _ =
                 invalidate_cluster_client(request.kubeconfig_path.clone(), request.context.clone());
             let jitter = SystemTime::now()
@@ -630,6 +770,32 @@ pub(super) async fn run_resource_watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_namespaces_keep_a_cursor_each() {
+        let request = |namespace: &str| ResourceRequest {
+            kubeconfig_path: None,
+            context: None,
+            group: String::new(),
+            version: "v1".into(),
+            kind: "Pod".into(),
+            plural: "pods".into(),
+            namespaced: true,
+            namespace: Some(namespace.into()),
+        };
+        let both = namespace_scope::per_namespace(&request("web,api"));
+        let mut cursors = Cursors::parse("api=7,web=9", &both);
+        advance(&mut cursors, 1, Some("12"));
+        advance(&mut cursors, 0, Some(""));
+        assert_eq!(cursors.unwrap().text(), "api=7,web=12");
+        for stale in ["9", "api=7", "api=7,db=9", "api=7,web=0", ""] {
+            assert_eq!(Cursors::parse(stale, &both), None, "{stale}");
+        }
+        let one = namespace_scope::per_namespace(&request("web"));
+        assert_eq!(Cursors::parse("9", &one).unwrap().text(), "9");
+        assert_eq!(Cursors::parse("web=9", &one), None);
+    }
+
     #[test]
     fn sleep_is_the_gap_between_wall_and_monotonic_time() {
         let secs = Duration::from_secs;

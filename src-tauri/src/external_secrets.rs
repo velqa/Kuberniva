@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 pub(super) struct OverviewRequest {
     kubeconfig_path: Option<String>,
     context: Option<String>,
-    /// Empty or "all namespaces" for the whole cluster.
+    /// Namespaces separated by commas; empty or "all namespaces" for the whole cluster.
     namespace: Option<String>,
     /// The operator's types this cluster serves, in the version it serves them.
     resources: Vec<TypeRef>,
@@ -657,12 +657,10 @@ pub(super) async fn external_secrets_overview(
 
 async fn overview(request: OverviewRequest) -> Result<Overview, String> {
     let client = client_for(request.kubeconfig_path, request.context).await?;
-    let namespace = request
-        .namespace
-        .filter(|namespace| !namespace.is_empty() && namespace != "all namespaces");
+    let scopes = namespace_scope::namespaces_in(request.namespace.as_deref());
     let lists = futures_util::future::join_all(request.resources.into_iter().map(|resource| {
         let client = client.clone();
-        let namespace = namespace.clone();
+        let scopes = &scopes;
         async move {
             let api_resource = api_resource(
                 resource.group,
@@ -670,30 +668,28 @@ async fn overview(request: OverviewRequest) -> Result<Overview, String> {
                 resource.kind.clone(),
                 resource.plural,
             );
-            let api: Api<DynamicObject> = match &namespace {
-                Some(namespace) if resource.namespaced => {
-                    Api::namespaced_with(client, namespace, &api_resource)
-                }
-                _ => Api::all_with(client, &api_resource),
+            let scopes = if resource.namespaced {
+                scopes.as_slice()
+            } else {
+                &[None]
             };
-            (resource.kind, api.list(&ListParams::default()).await)
+            let apis = namespace_scope::dynamic_apis(&client, scopes, &api_resource);
+            (
+                resource.kind,
+                namespace_scope::list_each(apis, &ListParams::default()).await,
+            )
         }
     }));
     let pods = async {
-        match &namespace {
-            Some(namespace) => Api::<Pod>::namespaced(client.clone(), namespace),
-            None => Api::<Pod>::all(client.clone()),
-        }
-        .list(&ListParams::default().match_any())
-        .await
+        let apis = namespace_scope::typed_apis::<Pod>(&client, &scopes);
+        namespace_scope::list_each(apis, &ListParams::default().match_any()).await
     };
     let secrets = async {
-        match &namespace {
-            Some(namespace) => Api::<Secret>::namespaced(client.clone(), namespace),
-            None => Api::<Secret>::all(client.clone()),
-        }
+        let apis = namespace_scope::typed_apis::<Secret>(&client, &scopes);
         // The API server's cache is enough here and far cheaper on large clusters.
-        .list_metadata(&ListParams::default().match_any())
+        namespace_scope::read_each(apis, |api| async move {
+            api.list_metadata(&ListParams::default().match_any()).await
+        })
         .await
     };
     let (lists, pods, secrets, operator) =
@@ -703,9 +699,8 @@ async fn overview(request: OverviewRequest) -> Result<Overview, String> {
     let mut notes = Vec::new();
     for (kind, result) in lists {
         match result {
-            Ok(list) => {
-                let values = list
-                    .items
+            Ok(items) => {
+                let values = items
                     .into_iter()
                     .filter_map(|object| serde_json::to_value(object).ok())
                     .collect();
@@ -722,14 +717,14 @@ async fn overview(request: OverviewRequest) -> Result<Overview, String> {
         let log = operator_log(client.clone(), operator).await;
         explain_failures(&mut objects, &logged_causes(&log));
     }
-    let pods = pods.map(|list| list.items).unwrap_or_else(|_| {
+    let pods = pods.unwrap_or_else(|_| {
         notes.push("Pods could not be read, so users of each Secret are not shown".into());
         Vec::new()
     });
     let changed = match secrets {
-        Ok(list) => list
-            .items
+        Ok(lists) => lists
             .into_iter()
+            .flat_map(|list| list.items)
             .filter_map(|secret| {
                 let at = secret_changed_at(&secret.metadata)?;
                 Some(((secret.metadata.namespace?, secret.metadata.name?), at))

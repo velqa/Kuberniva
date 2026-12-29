@@ -20,7 +20,7 @@
   import { matchesSearch, searchTokens } from './lib/object-search';
   import { parseReleaseNotes, type Inline } from './lib/release-notes';
   import { readDeadlineMs, resumeAction, usesInteractiveAuth, withRequestDeadline } from './lib/request-recovery';
-  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2, Maximize2, Minimize2, LayoutGrid, Folder, ClipboardPaste, SlidersHorizontal, ArrowRight, ChevronUp, X, PanelLeftClose, PanelLeftOpen } from '@lucide/svelte';
+  import { Bell, Blocks, Boxes, Check, ChevronDown, ChevronRight, Command, Container, Copy, Database, Download, FileText, GitBranch, Ghost, HardDrive, Heart, HeartCrack, Pause, CircleCheck, CircleArrowUp, CircleQuestionMark, Undo2, Ban, Clock, ArrowLeft, Zap, Package, Network as NetworkIcon, Globe, KeyRound, LayoutDashboard, LoaderCircle, Moon, Network, RefreshCw, Search, ScrollText, Server, Settings2, Shield, ShieldCheck, Star, Sun, Terminal, WifiOff, Workflow, Waypoints, ArrowLeftRight, Plus, Trash2, Maximize2, Minimize2, LayoutGrid, Folder, ClipboardPaste, SlidersHorizontal, ArrowRight, ChevronUp, X, PanelLeftClose, PanelLeftOpen, Columns2 } from '@lucide/svelte';
   import { kindInfo } from './lib/kind-info';
   import YamlPanel from './lib/YamlPanel.svelte';
   import CloudClusters from './lib/CloudClusters.svelte';
@@ -30,7 +30,10 @@
   import MetricsHistory from './lib/MetricsHistory.svelte';
   import PodFiles from './lib/PodFiles.svelte';
   import WorkloadLogs from './lib/WorkloadLogs.svelte';
+  import TerminalPane from './lib/TerminalPane.svelte';
   import { plainError } from './lib/cluster-call';
+  import { appendRunOutput, cliTabLabel, closedDrawer, neighbourTab, newCliTab, updateCliTab, type CliDrawer, type CliLine, type CliTab } from './lib/cli-tabs';
+  import { combineAccess, inNamespaceScope, namespaceLabel, namespaceNames, namespaceScope, singleNamespace, toggleNamespace } from './lib/namespace-scope';
   import { ESO_AREA, ESO_GROUP, syncedFrom, type EsoOverview, type EsoSecret, type EsoUser } from './lib/external-secrets';
   import { objectActions, type ObjectAction } from './lib/object-actions';
   import { hasManagedFields, hideManagedFields } from './lib/yaml-doc';
@@ -90,8 +93,6 @@
   type GlobalSearchResult = { type: 'resource' | 'object'; resource: ResourceDescriptor; object?: ResourceObject; title: string; detail: string };
   type UpdateState = 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'ready' | 'error';
   type PendingUpdate = { version: string; body?: string; date?: string; downloadAndInstall: (onEvent?: (event: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void) => Promise<void> };
-  type CliLine = { stream: 'stdout' | 'stderr' | 'prompt' | 'meta'; text: string };
-  type CliSession = { lines: CliLine[]; runId: string | null; running: boolean; startedAt: number; draft: string; open: boolean; expanded: boolean };
   type CliOutputEvent = { runId: string; chunks: { stream: 'stdout' | 'stderr'; text: string }[] };
   type CliExitEvent = { runId: string; exitCode?: number | null; success: boolean; cancelled: boolean; error?: string | null };
   type TableColumn = { name: string; type: string; priority: number };
@@ -112,6 +113,12 @@
   let search = '';
   let namespace = 'all namespaces';
   let namespaceOpen = false;
+  /** What the open menu shows checked; applied shortly after the last click. */
+  let namespaceDraft = namespace;
+  let namespaceApplyTimer: ReturnType<typeof window.setTimeout> | undefined;
+  $: namespaceDraft = namespace;
+  $: namespaceChoices = [...new Set([...catalog.namespaces, ...namespaceNames(namespace)])].sort();
+  $: severalNamespaces = !singleNamespace(namespace);
   let clusterPickerOpen = false;
   let commandOpen = false;
   let commandQuery = '';
@@ -217,8 +224,6 @@
   let startingDebugContainer = false;
   let debugImage = loadDebugImage();
   let shellInspectGeneration = 0;
-  let cliCommand = '';
-  let cliLines: CliLine[] = [];
   let appVersion = '';
   let updateState: UpdateState = 'idle';
   let updateError = '';
@@ -226,10 +231,6 @@
   let pendingUpdate: PendingUpdate | null = null;
   let updateCheckedAt = '';
   let updateCheckTimer: ReturnType<typeof window.setTimeout> | undefined;
-  let runningCli = false;
-  let cliRunId: string | null = null;
-  let cliRunStartedAt = 0;
-  let cliExpanded = false;
   // The terminal docks under the page; its height is dragged from the top edge and remembered.
   const cliHeightKey = 'kuberniva.cli-height.v1';
   let cliHeight = (() => { try { return Number(window.localStorage.getItem(cliHeightKey)) || 300; } catch { return 300; } })();
@@ -239,7 +240,7 @@
     const shell = drawer?.parentElement;
     if (!drawer || !shell || event.button !== 0) return;
     event.preventDefault();
-    cliExpanded = false;
+    setCliDrawer({ expanded: false });
     const scale = drawer.getBoundingClientRect().height / drawer.offsetHeight || 1;
     const start = { y: event.clientY, height: drawer.offsetHeight };
     const max = shell.clientHeight - 56 - 32 - 90;
@@ -255,18 +256,12 @@
     window.addEventListener('pointerup', stop);
   }
   let cliHistory: string[] = [];
-  let cliHistoryIndex = -1;
-  let cliHistoryDraft = '';
   let cliListenersReady: Promise<void> | null = null;
   const cliHistoryStorageKey = 'kuberniva.cli-history.v1';
-  // Each cluster keeps its own terminal; the active one lives in the cli* variables.
-  const cliSessions = new Map<string, CliSession>();
-  let cliSessionClusterId = '';
-  const cliMaxLines = 5000;
+  // Terminals of every cluster; commands keep running while another cluster is shown.
+  let cliTabs: CliTab[] = [];
+  let cliDrawers: Record<string, CliDrawer> = {};
   const cliStarterCommands = ['kubectl get pods', 'kubectl get deploy', 'kubectl get events --sort-by=.lastTimestamp', 'kubectl top pods', 'helm list'];
-  let cliOpen = false;
-  let cliViewport: HTMLPreElement | undefined;
-  let cliInput: HTMLTextAreaElement | undefined;
   let editorResource: ResourceDescriptor | null = null;
   let editorObject: ResourceObject | null = null;
   let editorManifest: Record<string, unknown> | null = null;
@@ -504,7 +499,7 @@
   $: favoriteContextCluster = favoriteContextMenu ? clusters.find((cluster) => cluster.id === favoriteContextMenu?.clusterId) : null;
   $: selectedNode = clusterOverview?.nodes.find((node) => node.name === selectedNodeName) || clusterOverview?.nodes[0] || null;
   $: namespaceClusterEvents = clusterEvents.filter((event) =>
-    namespace === 'all namespaces' || !event.namespace || event.namespace === namespace,
+    inNamespaceScope(namespace, event.namespace),
   );
   $: groupedClusterEvents = groupEventsByObject(visibleClusterEvents);
   $: visibleClusterEvents = namespaceClusterEvents.filter((event) =>
@@ -695,10 +690,13 @@
 
   $: configModalOpen = activeView === 'Resources' && Boolean(editorResource && (editorResource.kind === 'ConfigMap' || editorResource.kind === 'Secret') && (editorObject || loadingEditor));
   $: configEditorDirty = Boolean(configModalOpen && editorManifest && !loadingEditor && editorEntriesSignature(editorEntries) !== editorDataSignature(editorManifest));
-  $: if (activeClusterId !== cliSessionClusterId) swapCliSession(activeClusterId);
+  $: cliDrawer = cliDrawers[activeClusterId] ?? closedDrawer;
+  $: clusterCliTabs = cliTabs.filter((tab) => tab.clusterId === activeClusterId);
+  $: activeCliTab = clusterCliTabs.find((tab) => tab.id === cliDrawer.activeId) ?? clusterCliTabs[0];
+  $: shownCliTabs = cliDrawer.split ? clusterCliTabs : clusterCliTabs.filter((tab) => tab === activeCliTab);
   $: workloadDetailOpen = (editorResource?.category === 'Workloads' && editorObject !== null) || (workloadDetailMode === 'logs' && logTarget !== null);
   // A list dragged wider than the details gets its full columns back.
-  $: workloadColumns = buildWorkloadColumns(workloadResource?.kind === 'Pod', namespace === 'all namespaces', !workloadDetailOpen || workloadListPercent >= 62 ? 'full' : workloadListPercent >= 46 ? 'medium' : 'compact', workloadServerColumns, columnWidths[workloadColumnScope], draggingColumnScope === workloadColumnScope);
+  $: workloadColumns = buildWorkloadColumns(workloadResource?.kind === 'Pod', severalNamespaces, !workloadDetailOpen || workloadListPercent >= 62 ? 'full' : workloadListPercent >= 46 ? 'medium' : 'compact', workloadServerColumns, columnWidths[workloadColumnScope], draggingColumnScope === workloadColumnScope);
   // checkbox + padding + trailing chevron + gaps: wider than the panel means it scrolls sideways.
   $: workloadTableMinWidth = 28 + 20 + 18 + workloadColumns.length * 10 + workloadColumns.reduce((total, column) => total + column.min, 0);
   $: workloadGridColumns = `${workloadColumns.map((column) => column.width).join(' ')} 18px`;
@@ -708,7 +706,7 @@
   $: resourceServerColumns = selectedResource && !(selectedResource.kind === 'Pod' && !selectedResource.group)
     ? serverColumnsFor(tableColumns[resourceObjectCacheKey(activeClusterId, selectedResource, namespace)])
     : [];
-  $: resourceListColumns = buildResourceListColumns(resourceServerColumns, Boolean(selectedResource?.namespaced && namespace === 'all namespaces'), columnWidths[resourceColumnScope], draggingColumnScope === resourceColumnScope);
+  $: resourceListColumns = buildResourceListColumns(resourceServerColumns, Boolean(selectedResource?.namespaced && severalNamespaces), columnWidths[resourceColumnScope], draggingColumnScope === resourceColumnScope);
   $: resourceGridTemplate = resourceListColumns.map((column) => column.width).join(' ');
   // list inset + checkbox + gap + button padding + column gaps + columns
   $: resourceTableMinWidth = 10 + 28 + 3 + 16 + (resourceListColumns.length - 1) * 7 + resourceListColumns.reduce((total, column) => total + column.min, 0);
@@ -791,17 +789,6 @@
       update: resize,
       destroy: () => window.removeEventListener('resize', resize),
     };
-  }
-
-  function autoSizeCliTextarea(node: HTMLTextAreaElement, _value: string) {
-    const resize = () => {
-      node.style.height = 'auto';
-      const desiredHeight = Math.max(29, node.scrollHeight);
-      node.style.height = `${Math.min(desiredHeight, 104)}px`;
-      node.style.overflowY = desiredHeight > 104 ? 'auto' : 'hidden';
-    };
-    resize();
-    return { update: resize };
   }
 
   function resourceAge(createdAt?: string) {
@@ -1080,6 +1067,7 @@
   let argoProjects: ArgoProject[] = [];
   let argoTab: 'apps' | 'sets' | 'projects' = 'apps';
   let argoScopeNote = '';
+  let argoScope = 'all namespaces';
   let selectedArgoSetKey = '';
   let selectedArgoProjectKey = '';
   let loadingArgo = false;
@@ -1225,7 +1213,7 @@
 
   /** Lists cluster-wide, then falls back to the selected namespace and `argocd` when RBAC only allows a namespace. */
   async function listArgoManifests(resource: ResourceDescriptor) {
-    const scopes = ['all namespaces', ...new Set([namespace, 'argocd'].filter((candidate) => candidate && candidate !== 'all namespaces'))];
+    const scopes = ['all namespaces', ...new Set([...namespaceNames(namespace), 'argocd'])];
     let lastError: unknown;
     for (const scope of scopes) {
       try {
@@ -1260,6 +1248,7 @@
       argoApps = apps.items.map(argoApplication);
       argoSets = (sets?.items || []).map((manifest) => argoApplicationSet(manifest, argoApps));
       argoProjects = (projects?.items || []).map((manifest) => argoProject(manifest, argoApps));
+      argoScope = apps.scope;
       argoScopeNote = apps.scope === 'all namespaces' ? '' : `Showing ${apps.scope} only · you can't list Applications across all namespaces`;
       argoClusterId = requestClusterId;
       lastConnectionVerifiedAt = Date.now();
@@ -1862,9 +1851,10 @@
   /** Puts a command in the built-in CLI for review; nothing runs until Enter. */
   function prefillCli(command: string) {
     if (!activeClusterId) return;
-    cliCommand = command;
-    cliOpen = true;
-    void tick().then(() => cliInput?.focus());
+    // A terminal that is busy or already has something typed keeps it.
+    const free = activeCliTab && !activeCliTab.runId && !activeCliTab.draft.trim() ? activeCliTab.id : openCliTab();
+    cliTabs = updateCliTab(cliTabs, free, { draft: command });
+    showCliTab(free);
   }
 
   // Open Cluster Management hub: detected from the ManagedCluster API.
@@ -2842,7 +2832,7 @@
     liveFeedClusterId = activeClusterId;
     liveFeedStatus = 'connecting';
     const resource = kind === 'manifests' ? (activeView === 'OCM' ? ocmClusterResource : argoApplicationResource) : null;
-    const scope = activeView === 'Argo CD' && argoScopeNote ? (namespace !== 'all namespaces' ? namespace : 'argocd') : 'all namespaces';
+    const scope = activeView === 'Argo CD' && argoScopeNote ? argoScope : 'all namespaces';
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       await invoke('start_live_feed', {
@@ -3587,9 +3577,20 @@
     clusters = clusters.map((cluster) => cluster.id === id ? { ...cluster, ...changes } : cluster);
   }
 
-  async function chooseNamespace(nextNamespace: string) {
+  /** Checks or unchecks a namespace; the menu stays open so several can be picked in a row. */
+  function pickNamespace(name: string) {
+    namespaceDraft = toggleNamespace(namespaceDraft, name);
+    window.clearTimeout(namespaceApplyTimer);
+    const clusterId = activeClusterId;
+    namespaceApplyTimer = window.setTimeout(() => {
+      if (clusterId === activeClusterId) void chooseNamespace(namespaceDraft, namespaceOpen);
+    }, 350);
+  }
+
+  async function chooseNamespace(nextNamespace: string, keepMenuOpen = false) {
+    window.clearTimeout(namespaceApplyTimer);
     if (namespace === nextNamespace) {
-      namespaceOpen = false;
+      namespaceOpen = keepMenuOpen;
       return;
     }
     cancelPendingLiveRefresh();
@@ -3600,20 +3601,24 @@
     namespace = nextNamespace;
     catalogPermissionsReady = false;
     permissionError = '';
-    namespaceOpen = false;
+    namespaceOpen = keepMenuOpen;
     clusterPickerOpen = false;
     selectedResource = null;
     resourceObjects = [];
     closeEditor();
     closeYamlEditor();
+    let reload: Promise<unknown> | undefined;
     if (activeView === 'Workloads') {
-      await navigateTo('Workloads');
+      reload = navigateTo('Workloads');
     } else if (activeView === 'Resources' && resourceToReload) {
-      await openResource(resourceToReload);
+      reload = openResource(resourceToReload);
     } else if (activeView === 'Logs') {
       closeLogs();
-      await navigateTo('Workloads');
+      reload = navigateTo('Workloads');
     }
+    // Navigating closes menus; this one stays for the next choice.
+    if (keepMenuOpen) namespaceOpen = true;
+    await reload;
     void loadCatalogPermissions();
     rememberActiveClusterSession();
     persistWorkspace();
@@ -4156,8 +4161,35 @@
       notify('Select a cluster before opening the terminal.');
       return;
     }
-    cliOpen = !cliOpen;
-    if (cliOpen) void tick().then(() => cliInput?.focus());
+    if (cliDrawer.open) setCliDrawer({ open: false });
+    else showCliTab(activeCliTab?.id ?? openCliTab());
+  }
+
+  function setCliDrawer(changes: Partial<CliDrawer>) {
+    if (activeClusterId) cliDrawers = { ...cliDrawers, [activeClusterId]: { ...(cliDrawers[activeClusterId] ?? closedDrawer), ...changes } };
+  }
+
+  /** Adds a terminal for the active cluster and returns its id. */
+  function openCliTab() {
+    const tab = newCliTab(cliTabs, activeClusterId, crypto.randomUUID());
+    cliTabs = [...cliTabs, tab];
+    return tab.id;
+  }
+
+  function showCliTab(id: string) {
+    setCliDrawer({ open: true, activeId: id });
+    void tick().then(() => {
+      document.querySelector(`[data-cli-tab="${id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      document.querySelector<HTMLTextAreaElement>(`[data-cli-input="${id}"]`)?.focus();
+    });
+  }
+
+  function closeCliTab(tab: CliTab) {
+    void stopCliRun(tab.runId);
+    const next = tab.id === activeCliTab?.id ? neighbourTab(clusterCliTabs, tab.id) : activeCliTab?.id ?? '';
+    cliTabs = cliTabs.filter((entry) => entry.id !== tab.id);
+    if (next) showCliTab(next);
+    else setCliDrawer({ open: false, expanded: false, split: false, activeId: '' });
   }
 
   function loadCliHistory() {
@@ -4171,7 +4203,6 @@
 
   function rememberCliCommand(command: string) {
     cliHistory = [command, ...cliHistory.filter((entry) => entry !== command)].slice(0, 100);
-    cliHistoryIndex = -1;
     try {
       window.localStorage.setItem(cliHistoryStorageKey, JSON.stringify(cliHistory));
     } catch {
@@ -4179,38 +4210,9 @@
     }
   }
 
-  async function appendCliLines(lines: CliLine[]) {
-    const nearBottom = !cliViewport || cliViewport.scrollHeight - cliViewport.scrollTop - cliViewport.clientHeight < 48;
-    const merged = cliLines.concat(lines);
-    cliLines = merged.length > cliMaxLines ? merged.slice(merged.length - cliMaxLines) : merged;
-    await tick();
-    if (nearBottom && cliViewport) cliViewport.scrollTop = cliViewport.scrollHeight;
-  }
-
   function stripAnsi(text: string) {
     // eslint-disable-next-line no-control-regex
     return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-  }
-
-  function swapCliSession(nextClusterId: string) {
-    if (cliSessionClusterId) {
-      cliSessions.set(cliSessionClusterId, { lines: cliLines, runId: cliRunId, running: runningCli, startedAt: cliRunStartedAt, draft: cliCommand, open: cliOpen, expanded: cliExpanded });
-    }
-    const next = nextClusterId ? cliSessions.get(nextClusterId) : undefined;
-    cliLines = next?.lines ?? [];
-    cliRunId = next?.runId ?? null;
-    runningCli = next?.running ?? false;
-    cliRunStartedAt = next?.startedAt ?? 0;
-    cliCommand = next?.draft ?? '';
-    cliOpen = next?.open ?? false;
-    cliExpanded = next?.expanded ?? false;
-    cliHistoryIndex = -1;
-    cliSessionClusterId = nextClusterId;
-  }
-
-  function parkedCliSession(runId: string) {
-    for (const session of cliSessions.values()) if (session.runId === runId) return session;
-    return undefined;
   }
 
   function cliExitSummary(payload: CliExitEvent, startedAt: number): CliLine {
@@ -4228,77 +4230,20 @@
       const { listen } = await import('@tauri-apps/api/event');
       await listen<CliOutputEvent>('kuberniva://cli-output', ({ payload }) => {
         const lines = payload.chunks.map((chunk): CliLine => ({ stream: chunk.stream, text: stripAnsi(chunk.text.replace(/\r?\n$/, '')) }));
-        if (payload.runId === cliRunId) {
-          void appendCliLines(lines);
-          return;
-        }
-        // Commands keep running while their cluster's terminal is parked.
-        const parked = parkedCliSession(payload.runId);
-        if (parked) parked.lines = parked.lines.concat(lines).slice(-cliMaxLines);
+        cliTabs = appendRunOutput(cliTabs, payload.runId, lines);
       });
       await listen<CliExitEvent>('kuberniva://cli-exit', ({ payload }) => {
-        if (payload.runId !== cliRunId) {
-          const parked = parkedCliSession(payload.runId);
-          if (parked) {
-            parked.lines = parked.lines.concat(cliExitSummary(payload, parked.startedAt)).slice(-cliMaxLines);
-            parked.runId = null;
-            parked.running = false;
-          }
-          return;
-        }
-        void appendCliLines([cliExitSummary(payload, cliRunStartedAt)]);
-        cliRunId = null;
-        runningCli = false;
+        const tab = cliTabs.find((entry) => entry.runId === payload.runId);
+        if (!tab) return;
+        cliTabs = appendRunOutput(cliTabs, payload.runId, [cliExitSummary(payload, tab.startedAt)], true);
         schedulePendingResumeRecovery();
-        void tick().then(() => cliInput?.focus());
       });
     })();
     return cliListenersReady;
   }
 
-  function recallCliHistory(direction: 1 | -1) {
-    if (!cliHistory.length) return;
-    if (cliHistoryIndex === -1) cliHistoryDraft = cliCommand;
-    const nextIndex = Math.min(cliHistory.length - 1, Math.max(-1, cliHistoryIndex + direction));
-    cliHistoryIndex = nextIndex;
-    cliCommand = nextIndex === -1 ? cliHistoryDraft : cliHistory[nextIndex];
-    void tick().then(() => cliInput?.setSelectionRange(cliCommand.length, cliCommand.length));
-  }
-
-  function handleClusterCliKeydown(event: KeyboardEvent) {
-    const input = event.currentTarget as HTMLTextAreaElement;
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault();
-      void runClusterCli();
-      return;
-    }
-    if (event.ctrlKey && event.key.toLowerCase() === 'c' && runningCli && input.selectionStart === input.selectionEnd) {
-      event.preventDefault();
-      void cancelClusterCli();
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
-      event.preventDefault();
-      clearClusterCli();
-      return;
-    }
-    const onFirstLine = !input.value.slice(0, input.selectionStart ?? 0).includes('\n');
-    const onLastLine = !input.value.slice(input.selectionEnd ?? 0).includes('\n');
-    if (event.key === 'ArrowUp' && onFirstLine) {
-      event.preventDefault();
-      recallCliHistory(1);
-    } else if (event.key === 'ArrowDown' && onLastLine && cliHistoryIndex !== -1) {
-      event.preventDefault();
-      recallCliHistory(-1);
-    }
-  }
-
-  function clearClusterCli() {
-    cliLines = [];
-  }
-
-  async function copyClusterCliOutput() {
-    const text = cliLines.map((line) => line.text).join('\n');
+  async function copyCliOutput(tab: CliTab) {
+    const text = tab.lines.map((line) => line.text).join('\n');
     if (!text) return;
     try {
       const { writeText } = await import('@tauri-apps/plugin-clipboard-manager');
@@ -4309,58 +4254,45 @@
     notify('CLI output copied.');
   }
 
-  async function cancelClusterCli() {
-    if (!cliRunId) return;
+  async function stopCliRun(runId: string | null) {
+    if (!runId || !('__TAURI_INTERNALS__' in window)) return;
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('cancel_cluster_command', { runId: cliRunId }).catch(() => undefined);
+    await invoke('cancel_cluster_command', { runId }).catch(() => undefined);
   }
 
-  async function runClusterCli(preset?: string) {
-    const command = (preset ?? cliCommand).trim();
-    if (!activeClusterId) {
-      notify('Select a cluster before opening the CLI.');
-      return;
-    }
+  async function runCliCommand(tabId: string, text: string) {
+    const command = text.trim();
+    const tab = cliTabs.find((entry) => entry.id === tabId);
+    if (!tab) return;
     if (!command) {
       notify('Enter a command, for example: kubectl get pods or helm list');
       return;
     }
-    if (runningCli) {
-      notify('A command is still running. Press Ctrl+C or Stop to end it first.');
+    if (tab.runId) {
+      notify('A command is still running here. Stop it with Ctrl+C, or open another terminal.');
       return;
     }
     if (command === 'clear') {
-      clearClusterCli();
-      cliCommand = '';
+      cliTabs = updateCliTab(cliTabs, tabId, { lines: [], draft: '' });
       return;
     }
-    const promptScope = namespace === 'all namespaces' ? activeCluster : `${activeCluster}/${namespace}`;
+    const cliNamespace = singleNamespace(namespace);
+    const runId = crypto.randomUUID();
     rememberCliCommand(command);
-    cliCommand = '';
-    const runId = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `cli-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    cliRunId = runId;
-    cliRunStartedAt = Date.now();
-    runningCli = true;
-    await appendCliLines([{ stream: 'prompt', text: `${promptScope} $ ${command}` }]);
+    cliTabs = appendRunOutput(
+      updateCliTab(cliTabs, tabId, { runId, startedAt: Date.now(), draft: '', lastCommand: command }),
+      runId,
+      [{ stream: 'prompt', text: `${cliNamespace ? `${activeCluster}/${cliNamespace}` : activeCluster} $ ${command}` }],
+    );
+    const request = { kubeconfigPath: activeKubeconfigPath || kubeconfigPath || null, context: activeCluster, namespace: cliNamespace || null, command, shell: true };
     try {
       await setupCliListeners();
       const { invoke } = await import('@tauri-apps/api/core');
-      await invoke<string>('start_cluster_command', {
-        runId,
-        request: {
-          kubeconfigPath: activeKubeconfigPath || kubeconfigPath || null,
-          context: activeCluster,
-          namespace: namespace === 'all namespaces' ? null : namespace,
-          command,
-          shell: true,
-        },
-      });
+      await invoke<string>('start_cluster_command', { runId, request });
+      // Closed while the command was starting: nothing would show or stop it any more.
+      if (!cliTabs.some((entry) => entry.id === tabId)) void stopCliRun(runId);
     } catch (error) {
-      if (cliRunId === runId) {
-        cliRunId = null;
-        runningCli = false;
-        await appendCliLines([{ stream: 'stderr', text: String(error) }]);
-      }
+      cliTabs = appendRunOutput(cliTabs, runId, [{ stream: 'stderr', text: String(error) }], true);
     }
   }
 
@@ -4688,7 +4620,7 @@
   }
 
   function objectNamespace(object: ResourceObject) {
-    return object.namespace || (namespace === 'all namespaces' ? '' : namespace);
+    return object.namespace || singleNamespace(namespace);
   }
 
   // Everyday kinds lead their section; everything else follows alphabetically.
@@ -5050,8 +4982,8 @@
 
   async function reviewAccess(checks: AccessReviewCheck[], force = false) {
     const uniqueChecks = [...new Map(checks.map((check) => [check.key, check])).values()];
-    const pendingChecks = force ? uniqueChecks : uniqueChecks.filter((check) => !accessDecisions[check.key]);
-    if (!pendingChecks.length || !activeClusterId) return accessDecisions;
+    const askedChecks = force ? uniqueChecks : uniqueChecks.filter((check) => !accessDecisions[check.key]);
+    if (!askedChecks.length || !activeClusterId) return accessDecisions;
     if (!('__TAURI_INTERNALS__' in window) && !visualQaRecoveryEnabled) return accessDecisions;
     const requestClusterId = activeClusterId;
     const requestNamespace = namespace;
@@ -5060,7 +4992,7 @@
     permissionError = '';
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const response = (await Promise.all(
+      const review = async (pendingChecks: AccessReviewCheck[]) => (await Promise.all(
         Array.from({ length: Math.ceil(pendingChecks.length / 200) }, (_, chunkIndex) => pendingChecks.slice(chunkIndex * 200, (chunkIndex + 1) * 200))
           .map((checks) => invokeRead<AccessReviewDecision[]>('check_resource_permissions', {
             request: {
@@ -5070,8 +5002,20 @@
             },
           })),
       )).flat();
+      // Kubernetes answers for one namespace or for all. For several, whole-cluster access
+      // settles it in one question; only the rest are asked namespace by namespace.
+      const spansNamespaces = (check: AccessReviewCheck) => namespaceNames(check.namespace || '').length > 1;
+      const wide = askedChecks.filter(spansNamespaces);
+      const response = await review([...askedChecks.filter((check) => !spansNamespaces(check)), ...wide.map((check) => ({ ...check, namespace: undefined }))]);
+      const answered = new Map(response.map((decision) => [decision.key, decision]));
+      const split = wide.filter((check) => !answered.get(check.key)?.allowed)
+        .map((check) => ({ key: check.key, parts: namespaceNames(check.namespace || '').map((name) => ({ ...check, namespace: name, key: `${check.key}\u0000${name}` })) }));
+      if (split.length) {
+        const byKey = new Map((await review(split.flatMap(({ parts }) => parts))).map((decision) => [decision.key, decision]));
+        for (const { key, parts } of split) answered.set(key, combineAccess(key, parts.map((part) => ({ namespace: part.namespace, decision: byKey.get(part.key) }))));
+      }
       const merged = { ...accessDecisions };
-      response.forEach((decision) => (merged[decision.key] = decision));
+      answered.forEach((decision) => (merged[decision.key] = decision));
       accessDecisions = merged;
       return merged;
     } catch (error) {
@@ -5123,7 +5067,7 @@
     if (!decision || decision.evaluationError) return true;
     if (decision.allowed) return true;
     catalogPermissionsReady = true;
-    notify(`Your current Kubernetes identity cannot list ${resource.kind} in ${permissionNamespace(resource) || 'all namespaces'}.`);
+    notify(`Your current Kubernetes identity cannot list ${resource.kind} in ${permissionNamespace(resource) || 'all namespaces'}.${decision.reason?.startsWith('Not allowed in ') ? ` ${decision.reason}.` : ''}`);
     return false;
   }
 
@@ -5566,7 +5510,7 @@
   async function startPortForward(port: ForwardablePort) {
     if (!editorResource || !editorObject || portForwardBusy) return;
     const rowKey = forwardRowKey(port);
-    const podNamespace = editorObject.namespace || (namespace === 'all namespaces' ? '' : namespace);
+    const podNamespace = editorObject.namespace || singleNamespace(namespace);
     const localText = (portForwardLocal[rowKey] || '').trim();
     const localPort = localText ? Number(localText) : port.port;
     if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
@@ -6158,7 +6102,7 @@
   }
 
   async function invokeDeleteResourceObject(target: ResourceDeletionTarget, object: ResourceObject) {
-    const resourceNamespace = object.namespace || (target.namespaceScope === 'all namespaces' ? '' : target.namespaceScope);
+    const resourceNamespace = object.namespace || singleNamespace(target.namespaceScope);
     if (target.resource.namespaced && !resourceNamespace) {
       throw new Error('A namespace is required to delete this resource');
     }
@@ -6548,7 +6492,7 @@
     const clusterId = activeClusterId;
     try {
       // A filter would hide the object, and a list without it closes its details.
-      if (object?.namespace && namespace !== 'all namespaces' && namespace !== object.namespace) await chooseNamespace(object.namespace);
+      if (object?.namespace && !inNamespaceScope(namespace, object.namespace)) await chooseNamespace(singleNamespace(namespace) ? object.namespace : toggleNamespace(namespace, object.namespace));
       if (resource.category === 'Workloads') {
         workloadSearch = '';
         if (activeView === 'Workloads') {
@@ -6935,7 +6879,7 @@
   }
 
   function logPodKey(object: ResourceObject) {
-    return `${object.namespace || (namespace === 'all namespaces' ? '' : namespace)}\u0000${object.name}`;
+    return `${object.namespace || singleNamespace(namespace)}\u0000${object.name}`;
   }
 
   function logTargetKey(target: LogTarget) {
@@ -6977,7 +6921,7 @@
   }
 
   async function selectLogPod(object: ResourceObject) {
-    const objectNamespace = object.namespace || (namespace === 'all namespaces' ? '' : namespace);
+    const objectNamespace = object.namespace || singleNamespace(namespace);
     if (!objectNamespace) {
       notify('A namespace is required to read pod logs');
       return;
@@ -7532,7 +7476,7 @@
 
   function bulkDeletionObjectLabel(target: DeletionTarget | null, object: ResourceObject) {
     if (!target || target.type !== 'bulk-resource') return object.name;
-    const objectNamespace = object.namespace || (target.namespaceScope === 'all namespaces' ? '' : target.namespaceScope);
+    const objectNamespace = object.namespace || singleNamespace(target.namespaceScope);
     return objectNamespace ? `${objectNamespace}/${object.name}` : object.name;
   }
 
@@ -7668,6 +7612,8 @@
       const { [cluster.id]: _removedFavoriteName, ...remainingFavoriteNames } = favoriteClusterNames;
       favoriteClusterNames = remainingFavoriteNames;
       clearClusterObjectCache(cluster.id);
+      cliTabs.filter((tab) => tab.clusterId === cluster.id).forEach((tab) => void stopCliRun(tab.runId));
+      cliTabs = cliTabs.filter((tab) => tab.clusterId !== cluster.id);
       if (wasActive) {
         resourceRequestGeneration += 1;
         workloadRequestGeneration += 1;
@@ -8071,9 +8017,14 @@
         {#if activeClusterRecord}<button type="button" class:topbar-favorite-on={activeIsFavorite} class="topbar-favorite" aria-pressed={activeIsFavorite} aria-label={activeIsFavorite ? `Remove ${activeClusterRecord.name} from favorites` : `Add ${activeClusterRecord.name} to favorites`} title={activeIsFavorite ? 'Remove from favorites' : 'Add to favorites'} on:click={() => activeClusterRecord && toggleFavoriteCluster(activeClusterRecord)}><Star size={16} strokeWidth={2} fill={activeIsFavorite ? 'currentColor' : 'none'} /></button>{/if}
         {#if showClusterWorkspaceControls}
           <div class="namespace-picker global-namespace-picker">
-            <button class="global-namespace-trigger" disabled={namespaceControlBusy} aria-label={`Namespace: ${namespace === 'all namespaces' ? 'All namespaces' : namespace}`} aria-expanded={namespaceOpen} on:click={() => (namespaceOpen = !namespaceOpen)}><span class="namespace-dot"></span><span class="global-namespace-copy"><small>Namespace</small><strong>{namespace === 'all namespaces' ? 'All namespaces' : namespace}</strong></span><span class="chevron">⌄</span></button>
+            <button class="global-namespace-trigger" disabled={namespaceControlBusy} aria-label={`Namespace: ${namespaceLabel(namespace)}`} title={namespaceNames(namespace).join(', ') || 'All namespaces'} aria-expanded={namespaceOpen} on:click={() => (namespaceOpen = !namespaceOpen)}><span class="namespace-dot"></span><span class="global-namespace-copy"><small>Namespace</small><strong>{namespaceLabel(namespace)}</strong></span><span class="chevron">⌄</span></button>
             {#if namespaceOpen}
-              <div class="namespace-menu global-namespace-menu" role="menu" aria-label="Select namespace"><button class:namespace-selected={namespace === 'all namespaces'} on:click={() => chooseNamespace('all namespaces')}><span>All namespaces</span>{#if namespace === 'all namespaces'}✓{/if}</button>{#each catalog.namespaces as availableNamespace}<button class:namespace-selected={namespace === availableNamespace} on:click={() => chooseNamespace(availableNamespace)}><span>{availableNamespace}</span>{#if namespace === availableNamespace}✓{/if}</button>{/each}</div>
+              <div class="namespace-menu global-namespace-menu" role="group" aria-label="Select namespaces">
+                <div class="namespace-row" class:namespace-row-on={!namespaceNames(namespaceDraft).length}><button type="button" class="namespace-only" on:click={() => chooseNamespace('all namespaces')}>All namespaces</button></div>
+                {#each namespaceChoices as name (name)}{@const checked = namespaceNames(namespaceDraft).includes(name)}
+                  <div class="namespace-row" class:namespace-row-on={checked}><button type="button" class="namespace-check" role="checkbox" aria-checked={checked} aria-label={`Include ${name}`} title={checked ? 'Remove from selection' : 'Add to selection'} on:click={() => pickNamespace(name)}><i>{#if checked}<Check size={11} strokeWidth={3} />{/if}</i></button><button type="button" class="namespace-only" title={`Show only ${name}`} on:click={() => chooseNamespace(name)}>{name}</button></div>
+                {/each}
+              </div>
             {/if}
           </div>
         {/if}
@@ -8598,7 +8549,7 @@
           {#if topologyError && !topology}
             <div class="events-error"><Waypoints size={24} /><div><h3>The topology could not be loaded</h3><p>{topologyError}</p></div><button class="secondary" on:click={() => loadTopology(true)}>Try again</button></div>
           {:else if !topology || !topologyLayout}
-            <div class="argo-empty"><LoaderCircle size={20} class="workspace-loading-spinner" /><strong>Mapping {namespace === 'all namespaces' ? 'the cluster' : namespace}…</strong><small>Reading routes, Services, workloads, Pods, and their references.</small></div>
+            <div class="argo-empty"><LoaderCircle size={20} class="workspace-loading-spinner" /><strong>Mapping {namespace === 'all namespaces' ? 'the cluster' : namespaceLabel(namespace)}…</strong><small>Reading routes, Services, workloads, Pods, and their references.</small></div>
           {:else}
             <div class="argo-graph-toolbar">
               <div class="argo-graph-legend">
@@ -8772,7 +8723,7 @@
                 {/each}
               </div>
             {:else}
-              <div class="events-empty"><ScrollText size={28} /><h3>{namespaceClusterEvents.length ? 'No matching events' : 'No recent events'}</h3><p>{namespaceClusterEvents.length ? 'Try a different filter or severity.' : namespace === 'all namespaces' ? 'This cluster has not returned any retained Kubernetes events.' : `No retained events were returned for ${namespace}.`}</p></div>
+              <div class="events-empty"><ScrollText size={28} /><h3>{namespaceClusterEvents.length ? 'No matching events' : 'No recent events'}</h3><p>{namespaceClusterEvents.length ? 'Try a different filter or severity.' : namespace === 'all namespaces' ? 'This cluster has not returned any retained Kubernetes events.' : `No retained events were returned for ${namespaceLabel(namespace)}.`}</p></div>
             {/if}
           {/if}
         </section>
@@ -8851,7 +8802,7 @@
             <div class="connection-error"><strong>Connecting to {activeCluster}…</strong><p>Reading the live API catalog and namespaces.</p></div>
           {:else}
             {#if areaPage === ESO_AREA}
-              <ExternalSecrets overview={esoShown} loading={esoLoading} error={esoError} busy={esoBusy} showNamespace={namespace === 'all namespaces'} onOpen={openExternalSecretObject} onSync={syncExternalSecret} onRestart={restartSecretUser} onReload={() => void loadExternalSecrets()} />
+              <ExternalSecrets overview={esoShown} loading={esoLoading} error={esoError} busy={esoBusy} showNamespace={severalNamespaces} onOpen={openExternalSecretObject} onSync={syncExternalSecret} onRestart={restartSecretUser} onReload={() => void loadExternalSecrets()} />
             {:else if areaPage}
               <div class="area-page"><p>Choose a type under {areaPage}</p></div>
             {:else if !selectedResource}
@@ -8877,7 +8828,7 @@
             {:else}
             {#if sidebarHidden}<nav class="kind-tabs resource-kind-tabs" aria-label="Resource types"><button type="button" class="kind-tab-all" title="All resource types" on:click={showResourceDirectory}><LayoutGrid size={14} />{customApiWorkspace ? 'All custom types' : 'All types'}</button>{#each siblingResources as resource (resourceKey(resource))}<button type="button" aria-pressed={selectedResource !== null && resourceKey(selectedResource) === resourceKey(resource)} class:kind-tab-active={selectedResource !== null && resourceKey(selectedResource) === resourceKey(resource)} title={kindInfo(resource) || resource.apiVersion} on:click={() => openDirectoryResource(resource)}>{kindLabel(resource)}</button>{/each}</nav>{/if}
             <div class:resource-workbench-inspecting={Boolean((editorObject || loadingEditor) && !configModalOpen)} class="resource-workbench-body resource-workbench-body-focused">
-              <aside class:resource-objects-single-namespace={Boolean(selectedResource && (namespace !== 'all namespaces' || !selectedResource.namespaced))} class:resource-object-table={resourceServerColumns.length > 0} style:--resource-row-grid={resourceGridTemplate} style:--resource-table-min={`${resourceTableMinWidth}px`} class="resource-object-browser" aria-label="Resource objects">
+              <aside class:resource-objects-single-namespace={Boolean(selectedResource && (!severalNamespaces || !selectedResource.namespaced))} class:resource-object-table={resourceServerColumns.length > 0} style:--resource-row-grid={resourceGridTemplate} style:--resource-table-min={`${resourceTableMinWidth}px`} class="resource-object-browser" aria-label="Resource objects">
                 {#if selectedResource}
                   <header class="resource-list-header">
                     <div class="resource-list-title"><h2>{kindLabel(selectedResource)}<span>{resourceObjects.length}</span><span class:live-status-loading={liveDataStatus === 'loading'} class:live-status-loaded={liveDataStatus === 'loaded'} class:live-status-stale={liveDataStatus === 'stale'} class:live-status-paused={liveDataStatus === 'paused'} class:live-status-unavailable={liveDataStatus === 'unavailable'} class:live-status-live={liveDataStatus === 'live'} class="live-list-status resource-live-status" title={liveDataStatusTooltip} aria-label={liveDataStatusTooltip} aria-live="polite"><i></i></span></h2><p title={selectedResource.apiVersion}>{kindInfo(selectedResource) || selectedResource.group || selectedResource.apiVersion}{selectedResource.namespaced ? '' : ' · cluster-wide'}</p></div>
@@ -9195,16 +9146,28 @@
         {/if}
       {/if}
     </div>
-    {#if cliOpen}
-      <section class:cli-drawer-expanded={cliExpanded} class="cli-drawer" aria-label="Cluster terminal" style:--cli-height={`${cliHeight}px`}>
-        <!-- svelte-ignore a11y_no_static_element_interactions --><div class="cli-drawer-grip" title="Drag to resize · double-click to expand" on:pointerdown={resizeCli} on:dblclick={() => (cliExpanded = !cliExpanded)}></div>
-        <header><div><Terminal size={15} /><strong>Terminal</strong><span>{activeCluster} · {namespace === 'all namespaces' ? 'kubeconfig default namespace' : namespace}</span>{#if runningCli}<em class="cli-running-badge">running</em>{/if}</div><div class="cli-drawer-actions"><button type="button" aria-label="Copy output" title="Copy output" disabled={!cliLines.length} on:click={copyClusterCliOutput}><Copy size={13} /></button><button type="button" aria-label="Clear output" title="Clear output · Ctrl+L" disabled={!cliLines.length} on:click={clearClusterCli}>⌫</button><button type="button" aria-label={cliExpanded ? 'Shrink terminal' : 'Expand terminal'} title={cliExpanded ? 'Shrink' : 'Expand'} on:click={() => (cliExpanded = !cliExpanded)}>{cliExpanded ? '▾' : '▴'}</button><button type="button" aria-label="Close terminal" title="Close" on:click={() => (cliOpen = false)}>×</button></div></header>
-        <pre bind:this={cliViewport} class="cli-drawer-output" aria-live="polite">{#if cliLines.length}{#each cliLines as line}<span class="cli-line cli-line-{line.stream}">{line.text}{'\n'}</span>{/each}{/if}</pre>
-        {#if !cliLines.length}<div class="cli-starters" aria-label="Suggested commands">{#each cliStarterCommands as starter}<button type="button" on:click={() => runClusterCli(starter)}>{starter}</button>{/each}</div>{/if}
-        <form class="cli-drawer-command" on:submit|preventDefault={() => runClusterCli()}><span>$</span><textarea id="cluster-cli-input" bind:this={cliInput} bind:value={cliCommand} use:autoSizeCliTextarea={cliCommand} rows="1" aria-label="Cluster terminal command" placeholder={runningCli ? 'Running… Ctrl+C to stop' : 'kubectl get pods'} spellcheck="false" autocapitalize="off" autocomplete="off" on:keydown={handleClusterCliKeydown}></textarea>{#if runningCli}<button type="button" class="cli-stop" aria-label="Stop command" title="Stop · Ctrl+C" on:click={cancelClusterCli}>■</button>{:else}<button type="submit" aria-label="Run command" title="Run · Shift+Enter adds a line">↵</button>{/if}</form>
+    {#if cliDrawer.open && activeCliTab}
+      <section class:cli-drawer-expanded={cliDrawer.expanded} class="cli-drawer" aria-label="Cluster terminals" style:--cli-height={`${cliHeight}px`}>
+        <!-- svelte-ignore a11y_no_static_element_interactions --><div class="cli-drawer-grip" title="Drag to resize · double-click to expand" on:pointerdown={resizeCli} on:dblclick={() => setCliDrawer({ expanded: !cliDrawer.expanded })}></div>
+        <header>
+          <div class="cli-tabs">
+            {#each clusterCliTabs as tab (tab.id)}
+              <div class="cli-tab" class:cli-tab-active={tab === activeCliTab} data-cli-tab={tab.id}><button type="button" aria-pressed={tab === activeCliTab} title={cliTabLabel(tab)} on:click={() => showCliTab(tab.id)}>{#if tab.runId}<i class="cli-tab-running" title="Running"></i>{:else}<Terminal size={13} />{/if}<span>{cliTabLabel(tab)}</span></button><button type="button" class="cli-tab-close" aria-label={`Close ${cliTabLabel(tab)}`} title={tab.runId ? 'Stop the command and close' : 'Close terminal'} on:click={() => closeCliTab(tab)}><X size={12} /></button></div>
+            {/each}
+            <button type="button" class="cli-tab-new" aria-label="New terminal" title="New terminal" on:click={() => showCliTab(openCliTab())}><Plus size={14} /></button>
+          </div>
+          <div class="cli-drawer-actions"><span class="cli-scope">{singleNamespace(namespace) || 'kubeconfig default namespace'}</span>{#if clusterCliTabs.length > 1}<button type="button" class:cli-action-on={cliDrawer.split} aria-pressed={cliDrawer.split} aria-label="Show terminals side by side" title="Side by side" on:click={() => setCliDrawer({ split: !cliDrawer.split })}><Columns2 size={14} /></button>{/if}<button type="button" aria-label="Copy output" title="Copy output" disabled={!activeCliTab.lines.length} on:click={() => copyCliOutput(activeCliTab)}><Copy size={13} /></button><button type="button" aria-label="Clear output" title="Clear output · Ctrl+L" disabled={!activeCliTab.lines.length} on:click={() => (cliTabs = updateCliTab(cliTabs, activeCliTab.id, { lines: [] }))}>⌫</button><button type="button" aria-label={cliDrawer.expanded ? 'Shrink terminals' : 'Expand terminals'} title={cliDrawer.expanded ? 'Shrink' : 'Expand'} on:click={() => setCliDrawer({ expanded: !cliDrawer.expanded })}>{cliDrawer.expanded ? '▾' : '▴'}</button><button type="button" aria-label="Hide terminals" title="Hide · commands keep running" on:click={() => setCliDrawer({ open: false })}>×</button></div>
+        </header>
+        <div class="cli-panes">
+          {#each shownCliTabs as tab (tab.id)}
+            <!-- svelte-ignore a11y_no_static_element_interactions --><div class="cli-pane-slot" class:cli-pane-active={shownCliTabs.length > 1 && tab === activeCliTab} on:focusin={() => tab.id !== activeCliTab?.id && setCliDrawer({ activeId: tab.id })}>
+              <TerminalPane {tab} history={cliHistory} starters={cliStarterCommands} onDraft={(draft) => (cliTabs = updateCliTab(cliTabs, tab.id, { draft }))} onRun={(command) => void runCliCommand(tab.id, command)} onStop={() => void stopCliRun(tab.runId)} onClear={() => (cliTabs = updateCliTab(cliTabs, tab.id, { lines: [] }))} />
+            </div>
+          {/each}
+        </div>
       </section>
     {/if}
-    <footer class="workspace-statusbar"><button class:workspace-cli-active={cliOpen} type="button" disabled={!activeClusterId} title={activeClusterId ? `Open terminal for ${activeCluster}` : 'Select a cluster first'} on:click={toggleClusterCli}><Terminal size={14} /><span>CLI</span></button>{#if activeClusterId}<small>{activeCluster} · {namespace === 'all namespaces' ? 'all namespaces' : namespace}</small>{/if}<div class="workspace-zoom-controls" role="group" aria-label="Interface size"><button type="button" disabled={uiScale <= 0.8} aria-label="Decrease interface size" title="Decrease interface size" on:click={() => adjustUiScale(-0.05)}>−</button><output aria-live="polite">{Math.round(uiScale * 100)}%</output><button type="button" disabled={uiScale >= 1.25} aria-label="Increase interface size" title="Increase interface size" on:click={() => adjustUiScale(0.05)}>+</button></div></footer>
+    <footer class="workspace-statusbar"><button class:workspace-cli-active={cliDrawer.open} type="button" disabled={!activeClusterId} title={activeClusterId ? `Open terminal for ${activeCluster}` : 'Select a cluster first'} on:click={toggleClusterCli}><Terminal size={14} /><span>CLI</span></button>{#if activeClusterId}<small>{activeCluster} · {namespace === 'all namespaces' ? namespace : namespaceLabel(namespace)}</small>{/if}<div class="workspace-zoom-controls" role="group" aria-label="Interface size"><button type="button" disabled={uiScale <= 0.8} aria-label="Decrease interface size" title="Decrease interface size" on:click={() => adjustUiScale(-0.05)}>−</button><output aria-live="polite">{Math.round(uiScale * 100)}%</output><button type="button" disabled={uiScale >= 1.25} aria-label="Increase interface size" title="Increase interface size" on:click={() => adjustUiScale(0.05)}>+</button></div></footer>
   </section>
 
   {#if updateDialogOpen}
@@ -9277,9 +9240,9 @@
           <dl class="deletion-target-summary">
             <div><dt>Target</dt><dd>{deletionTargetName()}</dd></div>
             {#if deletionTarget.type === 'resource'}
-              <div><dt>Cluster</dt><dd>{deletionTarget.cluster}</dd></div><div><dt>Namespace</dt><dd>{deletionTarget.namespaceScope === 'all namespaces' ? (deletionTarget.object.namespace || 'all namespaces') : deletionTarget.namespaceScope}</dd></div>
+              <div><dt>Cluster</dt><dd>{deletionTarget.cluster}</dd></div><div><dt>Namespace</dt><dd>{deletionTarget.object.namespace || namespaceLabel(deletionTarget.namespaceScope)}</dd></div>
             {:else if deletionTarget.type === 'bulk-resource'}
-              <div><dt>Cluster</dt><dd>{deletionTarget.cluster}</dd></div><div><dt>Kind</dt><dd>{deletionTarget.resource.kind}</dd></div><div><dt>Scope</dt><dd>{deletionTarget.namespaceScope === 'all namespaces' ? 'All namespaces' : deletionTarget.namespaceScope}</dd></div><div><dt>Count</dt><dd>{deletionTarget.objects.length}</dd></div><div><dt>Selected</dt><dd class="deletion-selected-names" title={deletionTarget.objects.map((object) => bulkDeletionObjectLabel(deletionTarget, object)).join(', ')}>{deletionTarget.objects.map((object) => bulkDeletionObjectLabel(deletionTarget, object)).join(', ')}</dd></div>
+              <div><dt>Cluster</dt><dd>{deletionTarget.cluster}</dd></div><div><dt>Kind</dt><dd>{deletionTarget.resource.kind}</dd></div><div><dt>Scope</dt><dd>{namespaceLabel(deletionTarget.namespaceScope)}</dd></div><div><dt>Count</dt><dd>{deletionTarget.objects.length}</dd></div><div><dt>Selected</dt><dd class="deletion-selected-names" title={deletionTarget.objects.map((object) => bulkDeletionObjectLabel(deletionTarget, object)).join(', ')}>{deletionTarget.objects.map((object) => bulkDeletionObjectLabel(deletionTarget, object)).join(', ')}</dd></div>
             {:else}
               <div><dt>Source</dt><dd title={deletionTarget.cluster.kubeconfigPath}>{deletionTarget.cluster.kubeconfigPath}</dd></div>
             {/if}
@@ -9298,7 +9261,7 @@
   {/if}
 
   {#if createYamlOpen}
-    <CreateYaml call={clusterCall} base={clusterBase} namespace={namespace === 'all namespaces' ? 'default' : namespace} onClose={() => (createYamlOpen = false)} onApplied={() => void (activeView === 'Workloads' && workloadResource && !editorObject ? selectWorkloadResource(workloadResource) : null)} onOpen={(result) => { createYamlOpen = false; void openReference({ kind: result.kind, group: result.group, name: result.name, namespace: result.namespace || undefined }); }} />
+    <CreateYaml call={clusterCall} base={clusterBase} namespace={singleNamespace(namespace) || 'default'} onClose={() => (createYamlOpen = false)} onApplied={() => void (activeView === 'Workloads' && workloadResource && !editorObject ? selectWorkloadResource(workloadResource) : null)} onOpen={(result) => { createYamlOpen = false; void openReference({ kind: result.kind, group: result.group, name: result.name, namespace: result.namespace || undefined }); }} />
   {/if}
 
   {#if actionTarget && !actionTarget.action.instant}

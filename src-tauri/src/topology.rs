@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) struct TopologyRequest {
     pub(super) kubeconfig_path: Option<String>,
     pub(super) context: Option<String>,
-    /// A namespace, or "all namespaces".
+    /// Namespaces separated by commas, or "all namespaces".
     namespace: Option<String>,
 }
 
@@ -53,30 +53,22 @@ pub(super) struct Topology {
     warnings: Vec<String>,
 }
 
-fn scoped<K>(client: &Client, namespace: Option<&str>) -> Api<K>
-where
-    K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope>,
-    <K as kube::Resource>::DynamicType: Default,
-{
-    match namespace {
-        Some(namespace) => Api::namespaced(client.clone(), namespace),
-        None => Api::all(client.clone()),
-    }
-}
-
 fn dynamic_api(
     client: &Client,
-    namespace: Option<&str>,
+    scopes: &[Option<String>],
     group: &str,
     version: &str,
     kind: &str,
     plural: &str,
-) -> Api<DynamicObject> {
+) -> Vec<Api<DynamicObject>> {
     let resource = api_resource(group.into(), version.into(), kind.into(), plural.into());
-    match namespace {
-        Some(namespace) => Api::namespaced_with(client.clone(), namespace, &resource),
-        None => Api::all_with(client.clone(), &resource),
-    }
+    namespace_scope::dynamic_apis(client, scopes, &resource)
+}
+
+fn in_scope(scopes: &[Option<String>], namespace: &str) -> bool {
+    scopes
+        .iter()
+        .any(|scope| scope.as_deref().is_none_or(|name| name == namespace))
 }
 
 fn reason(error: &kube::Error) -> String {
@@ -86,12 +78,12 @@ fn reason(error: &kube::Error) -> String {
     }
 }
 
-async fn list<K>(api: Api<K>, label: &str, warnings: &mut Vec<String>) -> Option<Vec<K>>
+async fn list<K>(apis: Vec<Api<K>>, label: &str, warnings: &mut Vec<String>) -> Option<Vec<K>>
 where
     K: Clone + DeserializeOwned + std::fmt::Debug,
 {
-    match api.list(&ListParams::default()).await {
-        Ok(list) => Some(list.items),
+    match namespace_scope::list_each(apis, &ListParams::default()).await {
+        Ok(items) => Some(items),
         Err(error) => {
             warnings.push(format!("{label}: {}", reason(&error)));
             None
@@ -100,26 +92,27 @@ where
 }
 
 /// Optional APIs (Gateway API) are skipped quietly when the cluster does not serve them.
-async fn list_optional(api: Api<DynamicObject>) -> Vec<DynamicObject> {
-    api.list(&ListParams::default())
+async fn list_optional(apis: Vec<Api<DynamicObject>>) -> Vec<DynamicObject> {
+    namespace_scope::list_each(apis, &ListParams::default())
         .await
-        .map(|list| list.items)
         .unwrap_or_default()
 }
 
 /// Names only: Secret values are never read.
 async fn list_names<K>(
-    api: Api<K>,
+    apis: Vec<Api<K>>,
     label: &str,
     warnings: &mut Vec<String>,
 ) -> Option<HashSet<String>>
 where
     K: Clone + DeserializeOwned + std::fmt::Debug + kube::Resource,
 {
-    match api.list_metadata(&ListParams::default()).await {
-        Ok(list) => Some(
-            list.items
+    let read = |api: Api<K>| async move { api.list_metadata(&ListParams::default()).await };
+    match namespace_scope::read_each(apis, read).await {
+        Ok(lists) => Some(
+            lists
                 .into_iter()
+                .flat_map(|list| list.items)
                 .filter_map(|item| {
                     Some(format!(
                         "{}/{}",
@@ -347,10 +340,7 @@ fn condition_true(object: &DynamicObject, condition: &str) -> Option<bool> {
 
 pub(super) async fn read(request: TopologyRequest) -> Result<Topology, String> {
     let client = client_for(request.kubeconfig_path.clone(), request.context.clone()).await?;
-    let namespace = request
-        .namespace
-        .as_deref()
-        .filter(|scope| !scope.is_empty() && *scope != "all namespaces");
+    let scopes = namespace_scope::namespaces_in(request.namespace.as_deref());
     let mut warnings = Vec::new();
     let (
         mut w1,
@@ -396,45 +386,69 @@ pub(super) async fn read(request: TopologyRequest) -> Result<Topology, String> {
         http_routes,
         grpc_routes,
     ) = tokio::join!(
-        list(scoped::<Pod>(&client, namespace), "Pods", &mut w1),
         list(
-            scoped::<ReplicaSet>(&client, namespace),
+            namespace_scope::typed_apis::<Pod>(&client, &scopes),
+            "Pods",
+            &mut w1
+        ),
+        list(
+            namespace_scope::typed_apis::<ReplicaSet>(&client, &scopes),
             "ReplicaSets",
             &mut w2
         ),
         list(
-            scoped::<Deployment>(&client, namespace),
+            namespace_scope::typed_apis::<Deployment>(&client, &scopes),
             "Deployments",
             &mut w3
         ),
         list(
-            scoped::<StatefulSet>(&client, namespace),
+            namespace_scope::typed_apis::<StatefulSet>(&client, &scopes),
             "StatefulSets",
             &mut w4
         ),
         list(
-            scoped::<DaemonSet>(&client, namespace),
+            namespace_scope::typed_apis::<DaemonSet>(&client, &scopes),
             "DaemonSets",
             &mut w5
         ),
-        list(scoped::<Job>(&client, namespace), "Jobs", &mut w6),
-        list(scoped::<CronJob>(&client, namespace), "CronJobs", &mut w7),
-        list(scoped::<Service>(&client, namespace), "Services", &mut w8),
-        list(scoped::<Ingress>(&client, namespace), "Ingresses", &mut w9),
         list(
-            scoped::<PersistentVolumeClaim>(&client, namespace),
+            namespace_scope::typed_apis::<Job>(&client, &scopes),
+            "Jobs",
+            &mut w6
+        ),
+        list(
+            namespace_scope::typed_apis::<CronJob>(&client, &scopes),
+            "CronJobs",
+            &mut w7
+        ),
+        list(
+            namespace_scope::typed_apis::<Service>(&client, &scopes),
+            "Services",
+            &mut w8
+        ),
+        list(
+            namespace_scope::typed_apis::<Ingress>(&client, &scopes),
+            "Ingresses",
+            &mut w9
+        ),
+        list(
+            namespace_scope::typed_apis::<PersistentVolumeClaim>(&client, &scopes),
             "PersistentVolumeClaims",
             &mut w10
         ),
         list_names(
-            scoped::<ConfigMap>(&client, namespace),
+            namespace_scope::typed_apis::<ConfigMap>(&client, &scopes),
             "ConfigMaps",
             &mut w11
         ),
-        list_names(scoped::<Secret>(&client, namespace), "Secrets", &mut w12),
+        list_names(
+            namespace_scope::typed_apis::<Secret>(&client, &scopes),
+            "Secrets",
+            &mut w12
+        ),
         list_optional(dynamic_api(
             &client,
-            namespace,
+            &scopes,
             "gateway.networking.k8s.io",
             "v1",
             "Gateway",
@@ -442,7 +456,7 @@ pub(super) async fn read(request: TopologyRequest) -> Result<Topology, String> {
         )),
         list_optional(dynamic_api(
             &client,
-            namespace,
+            &scopes,
             "gateway.networking.k8s.io",
             "v1",
             "HTTPRoute",
@@ -450,7 +464,7 @@ pub(super) async fn read(request: TopologyRequest) -> Result<Topology, String> {
         )),
         list_optional(dynamic_api(
             &client,
-            namespace,
+            &scopes,
             "gateway.networking.k8s.io",
             "v1",
             "GRPCRoute",
@@ -968,7 +982,7 @@ pub(super) async fn read(request: TopologyRequest) -> Result<Topology, String> {
                     continue;
                 };
                 // Only resolve Services in the namespaces we read.
-                if namespace.is_some_and(|scope| scope != backend_ns)
+                if !in_scope(&scopes, &backend_ns)
                     && !service_ids.contains(&tree_id("Service", &backend_ns, backend_name))
                 {
                     continue;
